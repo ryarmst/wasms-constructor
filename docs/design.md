@@ -342,7 +342,12 @@ Help goes both ways. A person can mark a request or page as a lead for the agent
 | Can point at an element, a listener or a script position | No | Yes |
 | Can answer `code` requests | Yes | Yes |
 
-**The Burp extension comes first.** Testers already work in Burp, it sees complete traffic, and WASMS plans one as M8 (send to WASMS, live sync, open in Repeater with the State applied). There should be one extension with the constructor as an optional second connection.
+**The Burp extension comes first.** Testers already work in Burp, it sees complete traffic, and WASMS plans one as M8 (send to WASMS, live sync, open in Repeater with the State applied). They are one extension (decided 2026-12-27). It lives in the WASMS repository as M8, and the constructor is an optional connection:
+
+- **Without a constructor,** it sends traffic to WASMS, as M8 plans.
+- **With one,** it sends traffic to the constructor's intake only, so nothing is imported twice. It also shows leads and answers `code` requests.
+- **The treatment by Burp tool** above is part of the extension and applies in both cases.
+- **The intake format** is defined and versioned in this repository. The extension checks the version when it connects.
 
 **The browser extension comes later, for handing over sessions.** The person signs in with their own browser, passkey and password manager, and the extension passes the session for the target hosts to a State. Playwright's own `storageState` leaves out `sessionStorage`, where some sign-in libraries keep tokens. Sessions bound to a device will not transfer. Its token stays in the extension's background part, out of reach of the pages being tested.
 
@@ -471,6 +476,7 @@ HAR has no place for WebSocket messages. The proxy writes them to the log at fir
 | Script bodies kept and hashed by content | **Missing, and not in the plan** | Kept in the run folder |
 | A link from a script position to an Interaction | **Missing.** `client.calls` can name only an Interface. | `provenance.sourceRef` on the Interaction |
 | A Workflow step that asks the tester for a value | **Partly there.** Observations can say a value is `external` ("supplied by the tester at run time, e.g. an OTP"), but a Workflow step's bindings cannot. | The sign-in recipe stays in `engagement.yaml` |
+| The Burp extension, with a constructor connection and the treatment by Burp tool | M8, not started. Its plan mentions neither. | The State's own window, or a Burp export |
 | `propose_changes` | L2, not started | Edit an application folder |
 | `ingest_capture`, `map_traffic`, the mapping checks | L3, not started | GraphQL and SOAP cannot be mapped from traffic without a script |
 | `gaps`, `record_gap`, how an Interaction was found | L4, not started | Leads stay in the run folder |
@@ -485,11 +491,11 @@ Building the constructor first is useful for REST applications. For the full loo
 | **C1 Reach** | Proxy, dialer and relay with rules and limits, browser contexts, form and static sign-in, State ownership, `browser_*`, `send_request`, `save_capture`, `status`, the log. Scripts, script positions and the context file are captured from the start, since they cannot be added to old captures. Codes are answered with a terminal command. `ask` means refuse. Local test applications only. | The nine kinds of request, WebRTC, a refused WebSocket message, an oversized body and a refused address are automated tests, and all are stopped. An agent maps shopfront and finds at least the 24 of 29 API items the December browser run found. |
 | **C2 Cover** | `crawl`, `analyze`, `leads`, computed sign-in, the agent guide | Signed ledgerline requests succeed. The share of the API items missed in December that `analyze` finds is measured. |
 | **C3 Oversee** | The operator interface and web page (approvals, person requests, pause, stop, log), the State's own window, saved sessions and the container setup | A test application that sends codes blocks only its own State while others continue. From inside the container, a direct request to the application, a proxy port and the operator interface all fail. **Required before any target that is not a local test application.** |
-| **C4 Join** | The intake and the Burp extension | A person's Proxy traffic reaches the model under their name, and an Intruder run adds nothing. The agent confirms a lead the person marked. |
+| **C4 Join** | The intake, and the constructor connection in the M8 Burp extension | A person's Proxy traffic reaches the model under their name, and an Intruder run adds nothing. The agent confirms a lead the person marked. |
 | **C5 Loop** | The full loop with WASMS L3 and L4 | An agent maps shopfront, bookhive and ledgerline from a URL and test accounts with no generator script and no person, scored against the December runs |
 | **Later** | Browser extension, SMS gateway, streamed sign-in, session export for `http-engine`, WebSocket evidence, unattended runs with a cheaper model for routine steps | |
 
-C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other.
+C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the M8 extension, which is not started; the intake can be built and tested before it.
 
 Before C2, one check is cheap: look for the API items the December runs missed in the scripts of those three applications. If few are there, `analyze` can wait.
 
@@ -511,12 +517,11 @@ Before C2, one check is cheap: look for the API items the December runs missed i
 ## Decisions needed
 
 1. **Where will the person be when signing in through SSO?** At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.*
-2. **Should the Burp extension be one project with WASMS M8?** *Recommended: yes, in the WASMS repository, with the constructor as an optional connection.*
-3. **What should happen to a person's Repeater traffic?** *Recommended: keep it and import only what the person picks.* Importing all of it would save clicks and add tampered values to the model.
-4. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
-5. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
-6. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm before C2.* C1 does not need them. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
-7. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
+2. **What should happen to a person's Repeater traffic?** *Recommended: keep it and import only what the person picks.* Importing all of it would save clicks and add tampered values to the model.
+3. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
+4. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
+5. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm before C2.* C1 does not need them. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
+6. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
 ## Changes in this revision
 
