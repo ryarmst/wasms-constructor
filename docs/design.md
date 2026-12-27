@@ -476,7 +476,7 @@ HAR has no place for WebSocket messages. The proxy writes them to the log at fir
 | Script bodies kept and hashed by content | **Missing, and not in the plan** | Kept in the run folder |
 | A link from a script position to an Interaction | **Missing.** `client.calls` can name only an Interface. | `provenance.sourceRef` on the Interaction |
 | A Workflow step that asks the tester for a value | **Partly there.** Observations can say a value is `external` ("supplied by the tester at run time, e.g. an OTP"), but a Workflow step's bindings cannot. | The sign-in recipe stays in `engagement.yaml` |
-| The Burp extension, with a constructor connection and the treatment by Burp tool | M8, not started. Its plan mentions neither. | The State's own window, or a Burp export |
+| The Burp extension, with a constructor connection and the treatment by Burp tool | M8, not started. Both are in its plan. | The State's own window, or a Burp export |
 | `propose_changes` | L2, not started | Edit an application folder |
 | `ingest_capture`, `map_traffic`, the mapping checks | L3, not started | GraphQL and SOAP cannot be mapped from traffic without a script |
 | `gaps`, `record_gap`, how an Interaction was found | L4, not started | Leads stay in the run folder |
