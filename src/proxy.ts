@@ -1,0 +1,176 @@
+import { randomUUID } from "node:crypto";
+import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
+import { classify } from "./classify.js";
+import { bare, type Policy } from "./policy.js";
+import { reason } from "./rules.js";
+import { isScript, type Recorder } from "./recorder.js";
+import { Gate } from "./gate.js";
+import { WebSocketRelay } from "./relay.js";
+import type { Dialer } from "./dialer.js";
+import type { StateSession } from "./state.js";
+
+/** Names a direct request on its way through the proxy. The proxy removes it. */
+export const CALL_HEADER = "x-wasms-constructor-call";
+
+export interface Outcome {
+  refused?: string;
+  exchange?: string;
+}
+
+const MAX_BODY = 32 * 1024 * 1024;
+const first = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h) ?? "";
+const list = (headers: Record<string, string | string[] | undefined>) => Object.entries(headers).flatMap(([name, value]) => [value ?? []].flat().map((v) => ({ name, value: v })));
+
+/**
+ * The only way out for one State. Every request of its pages, scripts, workers
+ * and direct calls arrives here, and is decided, recorded and forwarded.
+ */
+export class StateProxy {
+  private readonly server: Mockttp;
+  private readonly calls = new Map<string, Outcome>();
+  private readonly scripts = new Map<string, string>();
+  private readonly started = new Map<string, { status: number; statusText: string; headers: Array<{ name: string; value: string }> }>();
+  private readonly relays: WebSocketRelay[] = [];
+  private readonly gate = new Gate();
+
+  constructor(
+    private readonly state: StateSession,
+    private readonly policy: Policy,
+    private readonly recorder: Recorder,
+    private readonly dialer: Dialer,
+    private readonly upstream: string,
+    ca: { key: string; cert: string },
+    private readonly maxBody = MAX_BODY,
+  ) {
+    // HTTP/1.1 towards the browser: a request's framing then shows whether it has a body.
+    this.server = getLocal({ https: { key: ca.key, cert: ca.cert }, http2: false, maxBodySize: maxBody, recordTraffic: false });
+  }
+
+  /** What a browser context needs to use this proxy. */
+  get access() {
+    return this.gate.access;
+  }
+
+  async start() {
+    await this.server.start();
+    await this.gate.listen(this.server.port);
+    const viaGate = (r: { tags: string[] }) => r.tags.includes(this.gate.tag);
+    const hosts = this.policy.config.invalidCertificates ? this.policy.config.targets.map((t) => bare(new URL(t).hostname)) : [];
+    for (const secure of [false, true]) {
+      const relay = new WebSocketRelay(secure, this.state, this.policy, this.recorder, this.dialer, hosts);
+      this.relays.push(relay);
+      const port = await relay.listen();
+      await this.server
+        .forAnyWebSocket()
+        .withProtocol(secure ? "wss" : "ws")
+        .matching(viaGate)
+        .always() // mockttp otherwise uses a rule once and then goes on to the next that matches
+        .thenPassThrough({ transformRequest: { setProtocol: "ws", replaceHost: { targetHost: `127.0.0.1:${port}`, updateHostHeader: false }, matchReplacePath: [[/^/, `/${relay.token}`]] } });
+    }
+    await this.server.forAnyWebSocket().always().thenRejectConnection(403);
+    await this.server.forAnyRequest().always().thenPassThrough({ proxyConfig: { proxyUrl: this.upstream }, ignoreHostHttpsErrors: hosts, beforeRequest: (r) => this.before(r) });
+    await this.server.on("response", async (r) => {
+      const body = await r.body.getDecodedBuffer().catch(() => undefined);
+      const mime = first(r.headers["content-type"]);
+      const script = this.scripts.get(r.id);
+      this.scripts.delete(r.id);
+      this.started.delete(r.id);
+      if (script && body?.length && r.statusCode === 200 && isScript(mime)) this.recorder.script(this.state.name, script, body);
+      const omitted = !body ? "the body could not be decoded" : !body.length && Number(first(r.headers["content-length"])) > 0 ? "the body was too large to record" : undefined;
+      this.recorder.end(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers), ended: Date.now(), ...(body ? { body } : {}), ...(omitted ? { omitted } : {}) });
+    });
+    await this.server.on("response-initiated", (r) => void this.started.set(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers) }));
+    await this.server.on("abort", (r) => {
+      // An event stream that a page closes ends this way, and still shows that the route exists.
+      const response = this.started.get(r.id);
+      this.started.delete(r.id);
+      if (response) this.recorder.end(r.id, { ...response, ended: Date.now(), omitted: "the connection closed before the body ended" });
+      else this.recorder.abort(r.id);
+    });
+  }
+
+  /** Registers a direct request, so that its outcome can be told apart from a response of the application. */
+  expect(): { id: string; outcome: () => Outcome } {
+    const id = randomUUID();
+    this.calls.set(id, {});
+    return {
+      id,
+      outcome: () => {
+        const outcome = this.calls.get(id) ?? {};
+        this.calls.delete(id);
+        return outcome;
+      },
+    };
+  }
+
+  private async before(r: CompletedRequest) {
+    const headers = { ...r.headers };
+    const callId = first(headers[CALL_HEADER]);
+    const call = this.calls.get(callId);
+    delete headers[CALL_HEADER];
+    const { state, policy } = this;
+    const url = new URL(r.url);
+    const signingIn = state.owner === "sign-in";
+    const group = policy.group(url, r.method, first(headers["sec-fetch-dest"]), signingIn);
+
+    const refuse = (rule: string) => {
+      policy.refuse({ id: r.id, call: state.call, state: state.name, method: r.method, url: r.url, rule }, group);
+      if (call) call.refused = rule;
+      return { response: { statusCode: 403, headers: { "content-type": "application/json" }, body: JSON.stringify({ refusedBy: "wasms-constructor", rule }) } };
+    };
+
+    if (!r.tags.includes(this.gate.tag)) return refuse("it did not come from this State's browser");
+    // The connection was opened for one host. A request in it that names another is refused.
+    const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+    if (bare(r.destination.hostname) !== bare(url.hostname) || r.destination.port !== port) return refuse("the request names a host other than the one it connected to");
+    if (group === "other") return refuse(`${url.host} is not in scope`);
+
+    if (group !== "target") {
+      if (group === "asset") {
+        for (const h of ["cookie", "authorization"]) delete headers[h];
+        if (first(headers["sec-fetch-dest"]) === "script") this.scripts.set(r.id, r.url);
+      }
+      this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: `${url.origin}${url.pathname}` });
+      return { headers };
+    }
+
+    const classified = classify({ method: r.method, url, headers: r.headers, body: await this.bodyOf(r) });
+    let decision = policy.decide(r.method, url, classified);
+    if (decision.action !== "allow" && signingIn && this.isSignInRequest(r, url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in" };
+    if (decision.action !== "allow") return refuse(reason(decision));
+    const limit = await policy.spend(classified);
+    if (limit) return refuse(limit);
+
+    if (state.config.signIn === "static") headers[state.config.header.toLowerCase()] = state.secret?.value ?? "";
+    else if (!call && headers.authorization) state.tokens.set(url.origin, first(headers.authorization));
+
+    const body = await r.body.getDecodedBuffer().catch(() => undefined);
+    this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
+    this.scripts.set(r.id, r.url);
+    this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: decision.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
+    if (call) call.exchange = r.id;
+    return { headers };
+  }
+
+  /** The decoded body, or undefined when there is one that could not be read whole. */
+  private async bodyOf(r: CompletedRequest): Promise<Buffer | undefined> {
+    const raw = r.body.buffer;
+    const hasBody = r.headers["transfer-encoding"] !== undefined || Number(first(r.headers["content-length"]) || 0) > 0;
+    // mockttp gives an empty buffer for a body above its limit, and still forwards the real one.
+    if (!raw.length) return hasBody ? undefined : raw;
+    if (raw.length > this.maxBody) return undefined;
+    return r.body.getDecodedBuffer().catch(() => undefined);
+  }
+
+  private isSignInRequest(r: CompletedRequest, url: URL, text: string | undefined): boolean {
+    if (r.method === "DELETE") return false;
+    const { loginRequests } = this.state.config;
+    if (loginRequests && new RegExp(loginRequests, "i").test(url.pathname)) return true;
+    const body = text ?? "";
+    return this.state.signInValues.some((v) => v && (body.includes(v) || body.includes(encodeURIComponent(v)) || body.includes(new URLSearchParams([["", v]]).toString().slice(1)) || body.includes(JSON.stringify(v).slice(1, -1))));
+  }
+
+  async stop() {
+    await Promise.all([this.gate.close(), this.server.stop(), ...this.relays.map((r) => r.close())]);
+  }
+}

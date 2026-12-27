@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: **proposed**, revised 2026-12-27. Nothing is built. This revision adds discovery beyond the crawl, people testing alongside the agent, and sign-ins that wait for a person. It also takes in [Gemini's review](https://github.com/ryarmst/wasms-constructor/pull/1). [The last section](#changes-in-this-revision) lists what changed and why.
+Status: revised 2026-12-27. **Phase C1 is built** except for its shopfront run; the rest is proposed. This revision adds discovery beyond the crawl, people testing alongside the agent, and sign-ins that wait for a person. It also takes in [Gemini's review](https://github.com/ryarmst/wasms-constructor/pull/1). [The last section](#changes-in-this-revision) lists what changed and why.
 
 ## Purpose
 
@@ -63,7 +63,7 @@ Further tests on 2026-12-27 looked for gaps in the proxy itself (`mockttp` 4.8, 
 
 | Test | Result | Consequence |
 | --- | --- | --- |
-| WebRTC from a page behind the proxy | STUN packets went straight out, and so did the DNS lookup for the STUN server | Start Chromium with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, which stopped both |
+| WebRTC from a page behind the proxy | STUN packets went straight out, and so did the DNS lookup for the STUN server | Start Chromium with `--force-webrtc-ip-handling-policy` and `--webrtc-ip-handling-policy`, both set to `disable_non_proxied_udp`. The headless shell obeys only the first and full Chromium only the second. |
 | Connecting to an address that was checked first | `mockttp` accepts other DNS servers but no lookup function of ours. Sending its connections through a small local *dialer* worked for HTTP, HTTPS and WebSocket. | The dialer opens every outgoing connection |
 | Rules on WebSocket messages | `mockttp` reports messages but cannot refuse one. A relay behind it refused a message containing `role` and passed the next one on. | WebSockets go through the relay |
 | A body above `mockttp`'s size limit | The rules saw 0 bytes and the application received 5,025 | A body the rules cannot see is *opaque*, and has its own rule |
@@ -127,7 +127,7 @@ flowchart LR
 
 **The dialer opens every outgoing connection.** For each connection it resolves the host, checks the address, and connects to that same address. Refusing a private or metadata address here covers every host group and every redirect.
 
-**One port per State** tells the proxy who is asking. Every exchange is recorded with its State, so nothing has to be guessed later from cookies. Only the constructor's own process can reach these ports.
+**One port per State** tells the proxy who is asking. Every exchange is recorded with its State, so nothing has to be guessed later from cookies. Each port asks for a password that only the constructor's own browser has.
 
 **One browser context per State** is the only holder of that State's session. Direct requests use the same context through `context.request`, so there is no second cookie jar to keep in step.
 
@@ -498,6 +498,8 @@ Building the constructor first is useful for REST applications. For the full loo
 | **C5 Loop** | The full loop with WASMS L3 and L4 | An agent maps shopfront, bookhive and ledgerline from a URL and test accounts with no generator script and no person, scored against the December runs |
 | **Later** | Browser extension, SMS gateway, streamed sign-in, session export for `http-engine`, WebSocket evidence, unattended runs with a cheaper model for routine steps | |
 
+**C1 on 2026-12-27:** everything it delivers is built, and the refusals in the first half of its exit test are automated in `test/fence.test.ts` and pass on both Chromium builds. The shopfront run is still to do, since that application was not available where C1 was built.
+
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
 Before C2, one check is cheap: look for the API items the December runs missed in the scripts of those three applications. If few are there, `analyze` can wait.
@@ -544,7 +546,7 @@ The [previous version](https://github.com/ryarmst/wasms-constructor/blob/76aea85
 | 3 Session export for `http-engine` | Later, since the orchestrator that would pass it on does not exist yet |
 | 5 HAR handoff and shared metadata | Files can be fetched over the interface. The metadata sits beside the HAR entry, because fields inside it change its WASMS hash. |
 | 6 Calls during sign-in, 7 proxy ports unreachable from the container | Adopted |
-| 8 Traffic outside the proxy | WebRTC confirmed and closed with another flag. The suggested resolver rule did not stop it. DNS prefetching never fired in the test, with or without the proxy, so it is still open. |
+| 8 Traffic outside the proxy | WebRTC confirmed and closed with two other flags, one for each Chromium build. The suggested resolver rule did not stop it. DNS prefetching never fired in the test, with or without the proxy, so it is still open. |
 | 9 Parsing gaps | Adopted, with `opaque` as its own kind. Counting persisted queries as writes would still allow them wherever writes are allowed. |
 | 10 Address pinning, streaming, size limits | Pinning needs the dialer. A size limit alone hides large bodies from the rules, so those are opaque. |
 | 11 Matching an approval to a retry | Adopted with values included. Field names alone would let one approved role change allow any other. |
