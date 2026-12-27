@@ -24,7 +24,7 @@ A first crawl from a URL is one use. The same process also adds to a model that 
 | Starting point | What it adds | Sends traffic |
 | --- | --- | --- |
 | A URL and test accounts | A first model | Yes |
-| An existing model | Follows its open leads and untested cells | Yes |
+| An existing model | Follows its open leads, suggestions and untested cells | Yes |
 | A HAR file, Burp export or folder of scripts | Leads from the scripts and responses in it | No |
 | Two States | Scripts, routes and fields that only one of them receives | Yes |
 | A new deployment | Leads from the scripts that changed since the last run | Yes |
@@ -99,7 +99,7 @@ WASMS drops this material today. Its HAR importer skips scripts, and evidence ke
 flowchart LR
     Person((Person))
     Agent["Agent in a harness"]
-    Burp["Burp or browser<br/>extension"]
+    Burp["Burp<br/>extension"]
     subgraph C["wasms-constructor (one process)"]
         MCP["MCP endpoint"]
         Op["Operator interface<br/>and web page"]
@@ -108,12 +108,12 @@ flowchart LR
         Dial["Dialer"]
         Run["Run folder<br/>HAR files, scripts,<br/>leads, log"]
     end
-    W["wasms mcp"]
+    W["WASMS store<br/>and wasms mcp"]
     App["Application"]
 
     Person <--> Op
     Person --> Burp
-    Burp <--> Op
+    Burp -- suggestions --> W
     Burp --> App
     Agent <--> MCP
     Agent <--> W
@@ -143,7 +143,7 @@ claude mcp add wasms -- wasms mcp --store ./store
 
 ### The operator interface
 
-People and their tools use one interface, with commands over HTTP and a stream of events. The web page, the extensions and later the orchestrator are all clients of it.
+People and their tools use one interface, with commands over HTTP and a stream of events. The web page, the extensions and later the orchestrator can all be clients of it.
 
 | Area | Functions |
 | --- | --- |
@@ -151,7 +151,7 @@ People and their tools use one interface, with commands over HTTP and a stream o
 | States | Sign in, take over, hand back, import a session |
 | Person requests | List, answer, refuse |
 | Rules | Read, change for this run |
-| Intake | Submit exchanges and leads |
+| Leads | List, add, take |
 | Files | Fetch HAR files and scripts, so that clients do not need the same disk |
 
 There are three tokens:
@@ -159,7 +159,7 @@ There are three tokens:
 | Token | Held by | Allows |
 | --- | --- | --- |
 | Agent | The harness | The MCP tools |
-| Helper | An extension | Submitting exchanges and leads, answering person requests of the `code` kind |
+| Helper | An extension | Listing and adding leads, answering person requests of the `code` kind |
 | Operator | The person | Everything, including approvals and rules |
 
 The constructor starts from a configuration and does not rewrite it. When a person chooses *always allow*, the rule applies to the run and is sent out as an event. The command line saves it to `engagement.yaml`, and an orchestrator would save it in its own store.
@@ -315,43 +315,46 @@ People should test with accounts of their own. Some applications allow one sessi
 | The person works in | Session | How their traffic is captured | Rules |
 | --- | --- | --- | --- |
 | The State's own browser window | The State's | By the proxy | Scope and address checks hold. `ask` counts as approved and is logged, because a person is acting. |
-| Their own browser, through Burp | Their own | The extension sends copies to the intake | None. The person is responsible for their own requests. |
+| Their own browser, through Burp | Their own | The person picks exchanges and suggests what they show | None. The person is responsible for their own requests. |
 | Any tool, imported afterwards | Their own | HAR or Burp export | None |
 
 The State's own window needs no extension and comes first.
 
-Traffic from a person is marked with the person and the tool. The extension sends only traffic for target hosts, so the person's other browsing never leaves Burp. What happens to it depends on the Burp tool:
+**Suggestions from Burp.** Burp traffic does not map to a model by itself, because the meaning of a request needs context. The person therefore selects one or more exchanges, says what they show (an Interface, an Interaction, an Observation, the steps of a Workflow, "not sure"), and adds what the traffic cannot show: which State sent it, what the response means, and whether the request was modified. The suggestion waits in a queue in the WASMS store. A language model or a person processes it into model changes. The queue is part of [WASMS M8](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/notes/plan-0.6.md) and works without the constructor.
 
-| Burp tool | Treatment |
-| --- | --- |
-| Proxy | Ordinary traffic, ready for import |
-| Repeater | Kept, but not imported until the person picks a request, because it is often tampered with |
-| Intruder, Scanner, other extensions | Not sent, unless the person selects a request |
+Nothing enters the model because it passed through Burp. A payload from Intruder or a tampered request from Repeater is there only if the person selected it, and it is marked as modified.
 
-Without this split, payloads would enter the model as new paths, parameters and values.
+**What the constructor adds.** Its agent reads the queue through `wasms mcp`, as one more source of work. It can do what a processor without traffic cannot:
 
-Help goes both ways. A person can mark a request or page as a lead for the agent ("map this flow", "look at this parameter"). The person also sees the agent's open leads and can take one.
+- send the suggested request as the other States, under the rules above, and record what each one gets;
+- repeat a suggested Workflow in the browser;
+- turn a "follow up" suggestion into a lead and settle it.
+
+It does not resend a request marked as modified, since attack payloads are out of scope here. It sends the ordinary form of the request, or leaves the item to a person.
+
+| | Suggestion | Lead |
+| --- | --- | --- |
+| Comes with evidence | Yes, the selected exchanges | Not necessarily |
+| Needs | Interpretation | A request that confirms or refutes it |
+| Kept in | The WASMS store | The run folder, until WASMS has `record_gap` |
+
+The person also sees the agent's open leads on the web page and can take one.
 
 ### Which extension
 
 | | Burp extension | Browser extension |
 | --- | --- | --- |
 | Full requests and responses | Yes | Only with developer tools open or the debugger permission |
-| Knows ordinary traffic from tampered | Yes, by tool | No |
+| Can suggest model objects from traffic | Yes | Only from what it can capture |
 | Can hand over a session | Cookies and headers | Also `localStorage` and `sessionStorage` |
 | Can point at an element, a listener or a script position | No | Yes |
 | Can answer `code` requests | Yes | Yes |
 
-**The Burp extension comes first.** Testers already work in Burp, it sees complete traffic, and WASMS plans one as M8 (send to WASMS, live sync, open in Repeater with the State applied). They are one extension (decided 2026-12-27). It lives in the WASMS repository as M8, and the constructor is an optional connection:
-
-- **Without a constructor,** it sends traffic to WASMS, as M8 plans.
-- **With one,** it sends traffic to the constructor's intake only, so nothing is imported twice. It also shows leads and answers `code` requests.
-- **The treatment by Burp tool** above is part of the extension and applies in both cases.
-- **The intake format** is defined and versioned in this repository. The extension checks the version when it connects.
+**The Burp extension comes first.** Testers already work in Burp, and it sees complete traffic. It is the WASMS M8 extension (decided 2026-12-27), lives in the WASMS repository, and sends its suggestions there. A connection to the constructor is optional and can come later. It would show leads and answer `code` requests, which the web page does as well.
 
 **The browser extension comes later, for handing over sessions.** The person signs in with their own browser, passkey and password manager, and the extension passes the session for the target hosts to a State. Playwright's own `storageState` leaves out `sessionStorage`, where some sign-in libraries keep tokens. Sessions bound to a device will not transfer. Its token stays in the extension's background part, out of reach of the pages being tested.
 
-Both are thin clients of the intake. Until they exist, `wasms import burp` and `wasms import har` cover the same traffic after the fact.
+Until M8 exists, a person can save selected items from Burp and hand the file to the agent with a note. `wasms import burp` drafts the model from it.
 
 ## Signing in
 
@@ -412,7 +415,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 - **Responses:** links, ids that fit another path, and hosts.
 - **Documents:** `robots.txt`, the sitemap, OpenAPI, WSDL, and GraphQL introspection if the server answers it.
 - **Source code:** the agent reads it and records routes as leads. Comparing them with confirmed Interactions shows which code is exposed.
-- **A person,** through the web page or an extension.
+- **A person,** through the web page or a "follow up" suggestion.
 - **A wordlist,** off by default. Heavier guessing belongs to `http-engine`.
 
 ## Tools
@@ -447,7 +450,7 @@ Results are short. Page, script and response text is returned between randomly n
 2. **Crawl.** Code follows links and safe navigation as each State. It samples a few pages per URL pattern. It clicks no buttons and submits no forms.
 3. **Import and map.** The agent saves the capture, gives it to `wasms mcp`, decides how the traffic maps to the model, and fixes what the checks report.
 4. **Analyse.** The agent runs `analyze` and resolves the unclear places.
-5. **Explore.** The agent uses the browser for what a crawler cannot finish: forms, checkouts, multi-step flows. It follows open leads, and picks up new ones from the person.
+5. **Explore.** The agent uses the browser for what a crawler cannot finish: forms, checkouts, multi-step flows. It follows open leads, and processes suggestions from the person.
 6. **Compare States.** For each Interaction, the agent sends one ordinary request as every State that has not tried it, using values already recorded. Writes follow the rules above.
 7. **Repeat** from step 3 until several rounds add nothing, or a limit is reached.
 8. **Report** the open and blocked leads, what was never reached, which requests were refused, and which writes were sent, so a person can clean up.
@@ -459,7 +462,7 @@ A run on an existing model starts at step 4 or 5. Each exchange records how it w
 Each run has a folder:
 
 - **HAR files**, one per State and save, holding target traffic only. Bodies are complete, because WASMS has its own rule for trimming them that keeps the original size and hash.
-- **A context file beside each HAR file**, one line per entry: State, who sent it and with which tool, how it was found, and the script position. It is separate because WASMS hashes every field of a HAR entry except its timing. A State field inside the entry gave the same exchange a different hash for each State.
+- **A context file beside each HAR file**, one line per entry: State, who sent it (the agent, the crawler or a person in the State's window), how it was found, and the script position. It is separate because WASMS hashes every field of a HAR entry except its timing. A State field inside the entry gave the same exchange a different hash for each State.
 - **Scripts and source maps**, named by the hash of their content, with an index.
 - **Leads**, one JSON line per change.
 - **A log**, one JSON line per tool call, decision, approval, person request, sign-in and request, joined by an id. It refers to exchanges by hash and does not copy them. The value of a code is not logged.
@@ -476,7 +479,7 @@ HAR has no place for WebSocket messages. The proxy writes them to the log at fir
 | Script bodies kept and hashed by content | **Missing, and not in the plan** | Kept in the run folder |
 | A link from a script position to an Interaction | **Missing.** `client.calls` can name only an Interface. | `provenance.sourceRef` on the Interaction |
 | A Workflow step that asks the tester for a value | **Partly there.** Observations can say a value is `external` ("supplied by the tester at run time, e.g. an OTP"), but a Workflow step's bindings cannot. | The sign-in recipe stays in `engagement.yaml` |
-| The Burp extension, with a constructor connection and the treatment by Burp tool | M8, not started. Both are in its plan. | The State's own window, or a Burp export |
+| The suggestion queue, with tools to list, claim and settle suggestions | Planned with M8 and L2, not started | The State's own window, or a file of selected Burp items |
 | `propose_changes` | L2, not started | Edit an application folder |
 | `ingest_capture`, `map_traffic`, the mapping checks | L3, not started | GraphQL and SOAP cannot be mapped from traffic without a script |
 | `gaps`, `record_gap`, how an Interaction was found | L4, not started | Leads stay in the run folder |
@@ -491,11 +494,11 @@ Building the constructor first is useful for REST applications. For the full loo
 | **C1 Reach** | Proxy, dialer and relay with rules and limits, browser contexts, form and static sign-in, State ownership, `browser_*`, `send_request`, `save_capture`, `status`, the log. Scripts, script positions and the context file are captured from the start, since they cannot be added to old captures. Codes are answered with a terminal command. `ask` means refuse. Local test applications only. | The nine kinds of request, WebRTC, a refused WebSocket message, an oversized body and a refused address are automated tests, and all are stopped. An agent maps shopfront and finds at least the 24 of 29 API items the December browser run found. |
 | **C2 Cover** | `crawl`, `analyze`, `leads`, computed sign-in, the agent guide | Signed ledgerline requests succeed. The share of the API items missed in December that `analyze` finds is measured. |
 | **C3 Oversee** | The operator interface and web page (approvals, person requests, pause, stop, log), the State's own window, saved sessions and the container setup | A test application that sends codes blocks only its own State while others continue. From inside the container, a direct request to the application, a proxy port and the operator interface all fail. **Required before any target that is not a local test application.** |
-| **C4 Join** | The intake, and the constructor connection in the M8 Burp extension | A person's Proxy traffic reaches the model under their name, and an Intruder run adds nothing. The agent confirms a lead the person marked. |
+| **C4 Join** | The agent works through the WASMS suggestion queue. Optionally, the connection from the Burp extension for leads and codes. | A person suggests an Interaction from Burp. The agent adds it to the model, tries it as every other State, and the suggestion links to the result. |
 | **C5 Loop** | The full loop with WASMS L3 and L4 | An agent maps shopfront, bookhive and ledgerline from a URL and test accounts with no generator script and no person, scored against the December runs |
 | **Later** | Browser extension, SMS gateway, streamed sign-in, session export for `http-engine`, WebSocket evidence, unattended runs with a cheaper model for routine steps | |
 
-C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the M8 extension, which is not started; the intake can be built and tested before it.
+C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
 Before C2, one check is cheap: look for the API items the December runs missed in the scripts of those three applications. If few are there, `analyze` can wait.
 
@@ -508,7 +511,8 @@ Before C2, one check is cheap: look for the API items the December runs missed i
 | Another website open in the person's browser calls the operator interface | Loopback only, tokens, and checks of `Host` and `Origin`, as `wasms serve` does |
 | Too many codes lock an account | A limit per State, no automatic sign-in or resend, saved sessions |
 | The person and the agent disturb each other | One owner per State, separate accounts, a summary at hand-back |
-| Tampered requests from a person enter the model | Treatment by Burp tool |
+| Tampered requests from a person enter the model | Only selected exchanges are suggested, and modified ones are marked |
+| The model misses what a person saw and did not suggest | Leads and untested cells show the gaps. WASMS M8 has an optional background capture for later. |
 | Saved sessions are stolen from the run folder | Owner-only file permissions, test accounts, deletion at the end of the engagement |
 | Writes damage test data | Write limit, rules on body fields, a list of writes at the end |
 | Scripts yield many leads that lead nowhere | Leads stay out of the model until they have a method and path, and following them has its own limit |
@@ -517,11 +521,10 @@ Before C2, one check is cheap: look for the API items the December runs missed i
 ## Decisions needed
 
 1. **Where will the person be when signing in through SSO?** At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.*
-2. **What should happen to a person's Repeater traffic?** *Recommended: keep it and import only what the person picks.* Importing all of it would save clicks and add tampered values to the model.
-3. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
-4. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
-5. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm before C2.* C1 does not need them. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
-6. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
+2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
+3. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
+4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm before C2.* C1 does not need them. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
+5. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
 ## Changes in this revision
 
@@ -530,7 +533,7 @@ The [previous version](https://github.com/ryarmst/wasms-constructor/blob/76aea85
 **Added**
 
 - Ways to start other than a crawl, leads, and reading scripts.
-- Person requests, SMS codes, State ownership, testing side by side, and the extensions.
+- Person requests, SMS codes, State ownership, testing side by side, and the extensions. Burp traffic reaches the model only as suggestions, which WASMS queues.
 - The dialer, the WebSocket relay, the `opaque` kind, and rules for reads that act.
 
 **From Gemini's review**
