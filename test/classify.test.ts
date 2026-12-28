@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { classify, classifyMessage } from "../src/classify.js";
+import { parseConfig } from "../src/config.js";
+import { decide, pathForms } from "../src/rules.js";
+import { RULES } from "./app.js";
+
+const { rules } = parseConfig(`name: t\ntargets: ["http://127.0.0.1"]\nstates: [{ name: A }]\n${RULES}`);
+type Input = { method?: string; path?: string; type?: string; body?: string | Buffer | null; headers?: Record<string, string> };
+const facts = ({ method = "POST", path = "/api/x", type, body = "", headers = {} }: Input) => ({ method, url: new URL(path, "http://127.0.0.1"), headers: { ...(type ? { "content-type": type } : {}), ...headers }, body: body === null ? undefined : Buffer.from(body) });
+const kinds = (r: Input) => [...classify(facts(r)).kinds].sort().join("+");
+const rule = (r: Input) => {
+  const f = facts(r);
+  const d = decide(rules, { method: f.method, url: f.url, classified: classify(f) });
+  return `${d.action}: ${d.rule}`;
+};
+const json = (value: unknown, more: Input = {}): Input => ({ type: "application/json", body: JSON.stringify(value), ...more });
+
+describe("kind", () => {
+  it.each<[string, Input, string]>([
+    ["GET", { method: "GET" }, "read"],
+    ["POST", json({ a: 1 }), "write"],
+    ["DELETE", { method: "DELETE" }, "destructive"],
+    ["an unknown method", { method: "PURGE" }, "write"],
+    ["a GET with a body", json({ a: 1 }, { method: "GET" }), "write"],
+    ["a method override header", { headers: { "x-http-method-override": "DELETE" } }, "destructive+write"],
+    ["a method override on a GET", { method: "GET", path: "/x?_method=DELETE" }, "destructive"],
+    ["a method override field", { type: "application/x-www-form-urlencoded", body: "_method=delete&id=1" }, "destructive+write"],
+    ["a GraphQL query", json({ query: "{ me { id } }" }, { path: "/graphql" }), "read"],
+    ["a GraphQL mutation", json({ query: "mutation { deleteUser(id: 1) { id } }" }, { path: "/graphql" }), "write"],
+    ["a batch with one mutation", json([{ query: "{ me { id } }" }, { query: "mutation { x }" }], { path: "/graphql" }), "write"],
+    ["a document with a query and a mutation", json({ query: "query A { a } mutation B { b }", operationName: "A" }), "write"],
+    ["a mutation in a GET", { method: "GET", path: `/graphql?query=${encodeURIComponent("mutation { x }")}` }, "write"],
+    ["a GraphQL document sent as itself", { type: "application/graphql", body: "mutation { x }" }, "write"],
+    ["a persisted query sent as a hash", json({ extensions: { persistedQuery: { version: 1, sha256Hash: "ab" } } }, { path: "/graphql" }), "opaque+write"],
+    ["a persisted query with its text", json({ query: "{ a }", extensions: { persistedQuery: {} } }, { path: "/graphql" }), "read"],
+    ["a stored operation", json({ operationName: "DeleteUser", variables: {} }, { path: "/graphql" }), "opaque+write"],
+    ["a GraphQL document that does not parse", json({ query: "mutation {" }, { path: "/graphql" }), "opaque+write"],
+    ["a search that has a field named query", json({ query: "green tea" }, { path: "/search" }), "write"],
+    ["a mutation in a multipart request", { type: "multipart/form-data; boundary=b", path: "/graphql", body: '--b\r\nContent-Disposition: form-data; name="operations"\r\n\r\n{"query":"mutation { x }"}\r\n--b--\r\n' }, "write"],
+    ["a body that does not parse", { type: "application/json", body: "{oops" }, "opaque+write"],
+    ["a binary body", { type: "application/octet-stream", body: Buffer.from([1, 0, 2]) }, "opaque+write"],
+    ["a body above the limit", { body: null }, "opaque+write"],
+    ["XML with a DTD", { type: "text/xml", body: '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>' }, "opaque+write"],
+  ])("%s", (_, input, expected) => expect(kinds(input)).toBe(expected));
+
+  it("names SOAP, JSON-RPC and GraphQL operations", () => {
+    expect(classify(facts({ type: "text/xml", body: '<?xml version="1.0"?><s:Envelope xmlns:s="x"><s:Body><m:GetOrder><m:Id>1</m:Id></m:GetOrder></s:Body></s:Envelope>' })).operations).toEqual(["GetOrder"]);
+    expect(classify(facts(json({ jsonrpc: "2.0", method: "user.get", id: 1 }))).operations).toEqual(["user.get"]);
+    expect(classify(facts(json({ query: "query Q { orders { id } }" }))).operations).toEqual(["Q", "orders"]);
+  });
+});
+
+describe("the rules of the design", () => {
+  const no = "ask: no identity changes";
+  it.each<[string, Input, string]>([
+    ["a nested member", json({ user: [{ profile: { role: "admin" } }] }), no],
+    ["another spelling", json({ is_admin: true }), no],
+    ["an escaped name", { type: "application/json", body: '{"r\\u006fle":"admin"}' }, no],
+    ["JSON sent as text", { type: "text/plain", body: '{"role":"admin"}' }, no],
+    ["JSON without a type", { body: '{"role":"admin"}' }, no],
+    ["JSON sent as a form", { type: "application/x-www-form-urlencoded", body: '{"role":"admin"}' }, no],
+    ["JSON after a byte order mark", { type: "application/json", body: '\uFEFF{"role":1}' }, no],
+    ["a form", { type: "application/x-www-form-urlencoded", body: "user%5Brole%5D=admin" }, no],
+    ["JSON inside a form field", { type: "application/x-www-form-urlencoded", body: `data=${encodeURIComponent('{"role":1}')}` }, no],
+    ["a multipart field", { type: "multipart/form-data; boundary=b", body: '--b\r\nContent-Disposition: form-data; name="user[role]"\r\n\r\nadmin\r\n--b--\r\n' }, no],
+    ["the query string of a write", { path: "/api/users/1?role=admin", method: "PUT" }, no],
+    ["GraphQL variables", json({ query: "mutation M($i: In) { u(i: $i) }", variables: { i: { role: "ADMIN" } } }), no],
+    ["a GraphQL argument", json({ query: "mutation { setUser(id: 1, role: ADMIN) { id } }" }), no],
+    ["a GraphQL input object", json({ query: "mutation { setUser(input: { role: ADMIN }) { id } }" }), no],
+    ["XML", { type: "application/xml", body: "<user><role>admin</role></user>" }, no],
+    ["an XML attribute", { type: "application/xml", body: '<user role="admin"/>' }, no],
+    ["reading by role", { method: "GET", path: "/users?role=admin" }, "allow: reads"],
+    ["an ordinary write", json({ sku: "tea" }), "allow: other writes"],
+    ["what cannot be read", { type: "application/octet-stream", body: "\0" }, "ask: cannot be read"],
+    ["logging out", { method: "GET", path: "/logout" }, "ask: keep sessions alive"],
+    ["logging out, encoded", { method: "GET", path: "/%6Cogout" }, "ask: keep sessions alive"],
+    ["logging out, encoded twice", { method: "GET", path: "/%256Cogout" }, "ask: keep sessions alive"],
+    ["a read that looks like an action", { method: "GET", path: "/users/1/delete" }, "ask: reads that look like actions"],
+    ["the same with a path parameter", { method: "GET", path: "/users/1/delete;x=1" }, "ask: reads that look like actions"],
+    ["a DELETE", { method: "DELETE" }, "ask: destructive"],
+    ["a DELETE that calls itself a POST", { headers: { "x-http-method-override": "DELETE" } }, "ask: destructive"],
+  ])("%s", (_, input, expected) => expect(rule(input)).toBe(expected));
+
+  it("asks when no rule matches", () => expect(decide([], { method: "GET", url: new URL("http://a/"), classified: classify(facts({ method: "GET" })) }).action).toBe("ask"));
+
+  it("lets a permission cover only what every reading of the path allows", () => {
+    const only = [{ name: "public", match: { path: "^/public/" }, then: "allow" as const }];
+    const go = (path: string) => decide(only, { method: "GET", url: new URL(path, "http://a"), classified: classify(facts({ method: "GET", path })) }).action;
+    expect([go("/public/a"), go("/public/%2e%2e%2fadmin"), go("/public/..%2fadmin")]).toEqual(["allow", "ask", "ask"]);
+    expect(pathForms("/a/..;/b")).toContain("/b");
+  });
+
+  it("does not let a write permission cover what cannot be read", () => {
+    const f = facts({ body: null });
+    expect(decide([{ name: "writes", match: { writes: true }, then: "allow" }], { method: "POST", url: f.url, classified: classify(f) }).action).toBe("ask");
+  });
+});
+
+describe("WebSocket messages", () => {
+  const kind = (m: string | Buffer) => [...classifyMessage(Buffer.from(m), typeof m !== "string").kinds].sort().join("+");
+  it.each<[string, string | Buffer, string]>([
+    ["JSON", '{"a":1}', "write"],
+    ["Socket.IO", '42["update",{"role":"x"}]', "write"],
+    ["a Socket.IO ping", "2", "read"],
+    ["a GraphQL subscription", '{"type":"subscribe","id":"1","payload":{"query":"subscription { x }"}}', "read"],
+    ["a GraphQL mutation", '{"type":"start","payload":{"query":"mutation { x }"}}', "write"],
+    ["the start of a GraphQL connection", '{"type":"connection_init"}', "read"],
+    ["other text", "SET role admin", "opaque+write"],
+    ["binary", Buffer.from("x"), "opaque+write"],
+  ])("%s", (_, message, expected) => expect(kind(message)).toBe(expected));
+});

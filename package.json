@@ -1,0 +1,36 @@
+{
+  "name": "wasms-constructor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lets a language model explore a running web application, under rules, to build its WASMS model.",
+  "type": "module",
+  "bin": {
+    "wasms-constructor": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "graphql": "^17.1.0",
+    "ipaddr.js": "^2.5.0",
+    "mockttp": "4.8.0",
+    "playwright": "1.66.1",
+    "ws": "^8.23.4",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -1,0 +1,104 @@
+import type { Locator, Page } from "playwright";
+import type { StateBrowser } from "./browser.js";
+import type { Secret, StateConfig } from "./config.js";
+import type { StateSession } from "./state.js";
+import { totp } from "./totp.js";
+
+const USERNAME = ['input[autocomplete="username"]', 'input[type="email"]', 'input[name*="user" i]', 'input[name*="email" i]', 'input[name*="login" i]', 'input[type="text"]', "input:not([type])"];
+const PASSWORD = ['input[type="password"]'];
+const CODE = ['input[autocomplete="one-time-code"]', 'input[name*="otp" i]', 'input[name*="code" i]', 'input[id*="otp" i]', 'input[id*="code" i]'];
+const SUBMIT = 'button[type="submit"], input[type="submit"], button:not([type])';
+const REMEMBER = /remember|trust this|keep me signed in/i;
+
+export interface SignInContext {
+  state: StateSession;
+  browser: StateBrowser;
+  loginUrl: string;
+  /** Asks a person for the code that was just sent. Undefined when none comes. */
+  code: (page: Page, attempt: number) => Promise<string | undefined>;
+}
+
+async function visible(page: Page, selectors: string[]): Promise<Locator | undefined> {
+  for (const s of selectors) {
+    const found = page.locator(s).filter({ visible: true }).first();
+    if (await found.count().catch(() => 0)) return found;
+  }
+  return undefined;
+}
+
+async function until<T>(within: number, look: () => Promise<T | undefined | false>): Promise<T | undefined> {
+  for (const end = Date.now() + within; Date.now() < end; await new Promise((r) => setTimeout(r, 150))) {
+    // The page may be between two documents.
+    const found = await look().catch(() => undefined);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+async function submit(field: Locator, page: Page, selector: string | undefined) {
+  const button = selector ? page.locator(selector).first() : field.locator("xpath=ancestor::form[1]").locator(SUBMIT).filter({ visible: true }).first();
+  if (await button.count()) await button.click();
+  else await field.press("Enter");
+}
+
+async function remember(page: Page) {
+  const box = page.getByLabel(REMEMBER).filter({ visible: true }).first();
+  if (await box.count()) await box.check({ timeout: 2000 }).catch(() => {});
+}
+
+/** Fills in a login form. Throws with the reason when it did not work. */
+export async function signInWithForm({ state, browser, loginUrl, code }: SignInContext): Promise<void> {
+  const config: StateConfig = state.config;
+  const { username, password } = state.secret as Secret;
+  if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
+  const page = await browser.page();
+  state.signInValues = [username, password];
+  await page.goto(loginUrl, { waitUntil: "domcontentloaded" });
+
+  const passwordField = () => visible(page, config.fields.password ? [config.fields.password] : PASSWORD);
+  const codeField = () => visible(page, config.fields.code ? [config.fields.code] : CODE);
+  const nameField = await until(10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME));
+  if (!nameField) throw new Error(`no user name field on ${loginUrl}; set fields.username`);
+  await nameField.fill(username);
+  let secret = await passwordField();
+  if (!secret) {
+    // Some applications ask for the name first and for the password on the next page.
+    await submit(nameField, page, config.fields.submit);
+    secret = await until(10_000, passwordField);
+    if (!secret) throw new Error("no password field appeared; set fields.password");
+  }
+  await secret.fill(password);
+  await remember(page);
+  const triggered = Date.now();
+  await submit(secret, page, config.fields.submit);
+
+  let emptySince = 0;
+  const after = await until(15_000, async () => {
+    if (await codeField()) return "code";
+    const form = await passwordField();
+    if (!form) return "in";
+    // The application showed an empty form again.
+    if (await form.inputValue()) emptySince = 0;
+    else if (Date.now() - (emptySince ||= Date.now()) > 2000) return "again";
+    return undefined;
+  });
+  if (!after || after === "again") throw new Error("the login form is still there; the user name or password may be wrong, or a rule refused the request");
+  if (after === "in") {
+    // The form is gone. Wait a little in case the code field is still to come.
+    if (!config.code || !(await until(5000, codeField))) return;
+  }
+  if (!config.code) throw new Error("the application asks for a code; add `code` to this State");
+
+  for (const attempt of [1, 2]) {
+    const field = await codeField();
+    if (!field) return;
+    const value = config.code.from === "totp" ? totp(state.secret?.totp ?? "") : await code(page, attempt);
+    if (!value) throw new Error(`no code was given for the message sent at ${new Date(triggered).toISOString()}`);
+    state.signInValues.push(value);
+    await field.fill(value);
+    await remember(page);
+    await submit(field, page, config.fields.submit);
+    if (await until(8000, async () => !(await codeField()))) return;
+  }
+  throw new Error("the application did not accept the code");
+}
