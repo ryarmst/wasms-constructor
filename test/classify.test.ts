@@ -4,7 +4,7 @@ import { parseConfig } from "../src/config.js";
 import { decide, pathForms } from "../src/rules.js";
 import { RULES } from "./app.js";
 
-const { rules } = parseConfig(`name: t\ntargets: ["http://127.0.0.1"]\nstates: [{ name: A }]\n${RULES}`);
+const { rules } = parseConfig(`name: t\nscope: { targets: [{ origin: "http://127.0.0.1" }] }\nstates: [{ name: A }]\n${RULES}`);
 type Input = { method?: string; path?: string; type?: string; body?: string | Buffer | null; headers?: Record<string, string> };
 const facts = ({ method = "POST", path = "/api/x", type, body = "", headers = {} }: Input) => ({ method, url: new URL(path, "http://127.0.0.1"), headers: { ...(type ? { "content-type": type } : {}), ...headers }, body: body === null ? undefined : Buffer.from(body) });
 const kinds = (r: Input) => [...classify(facts(r)).kinds].sort().join("+");
@@ -32,7 +32,8 @@ describe("kind", () => {
     ["a mutation in a GET", { method: "GET", path: `/graphql?query=${encodeURIComponent("mutation { x }")}` }, "write"],
     ["a GraphQL document sent as itself", { type: "application/graphql", body: "mutation { x }" }, "write"],
     ["a persisted query sent as a hash", json({ extensions: { persistedQuery: { version: 1, sha256Hash: "ab" } } }, { path: "/graphql" }), "opaque+write"],
-    ["a persisted query with its text", json({ query: "{ a }", extensions: { persistedQuery: {} } }, { path: "/graphql" }), "read"],
+    ["a persisted query with its text", json({ query: "{ a }", extensions: { persistedQuery: { sha256Hash: "1c7e1e347f726166b5b1c55afd61f278cc9b45e00c108ec33d540a566379811b" } } }, { path: "/graphql" }), "read"],
+    ["a persisted query with another text", json({ query: "{ a }", extensions: { persistedQuery: { sha256Hash: "00" } } }, { path: "/graphql" }), "opaque"],
     ["a stored operation", json({ operationName: "DeleteUser", variables: {} }, { path: "/graphql" }), "opaque+write"],
     ["a GraphQL document that does not parse", json({ query: "mutation {" }, { path: "/graphql" }), "opaque+write"],
     ["a search that has a field named query", json({ query: "green tea" }, { path: "/search" }), "write"],
@@ -87,7 +88,7 @@ describe("the rules of the design", () => {
     const only = [{ name: "public", match: { path: "^/public/" }, then: "allow" as const }];
     const go = (path: string) => decide(only, { method: "GET", url: new URL(path, "http://a"), classified: classify(facts({ method: "GET", path })) }).action;
     expect([go("/public/a"), go("/public/%2e%2e%2fadmin"), go("/public/..%2fadmin")]).toEqual(["allow", "ask", "ask"]);
-    expect(pathForms("/a/..;/b")).toContain("/b");
+    expect(pathForms("/a/..;/b").all).toContain("/b");
   });
 
   it("does not let a write permission cover what cannot be read", () => {

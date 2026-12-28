@@ -2,7 +2,7 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in. **Use it on local test applications only:** approvals, the web page and the container setup come in C3.
+The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check and the handling of secrets of C3. **Use it on local test applications only:** approvals, the web page and the container setup are still missing.
 
 ## Run it
 
@@ -30,7 +30,33 @@ node dist/cli.js answer engagement.yaml <id>
 | --- | --- |
 | `--port <n>` | Uses another port than 4747. Give the same one to `answer` and `requests`. |
 | `--show-browser` | Shows the browser windows |
+| `--model <folder>` | Also refuses what this WASMS application folder leaves out. `--engagement <name>` chooses one if it has several. |
 | `WASMS_CONSTRUCTOR_CHROMIUM` | Path of a Chromium to use instead of Playwright's |
+
+`up` checks that `secrets.yaml` has every secret the States name. It reads the values only when a State signs in or sends its first request, so a corrected password counts from the next sign-in, without a restart. A State with `signIn: static` keeps its value until the run stops.
+
+## Say what is in scope
+
+`scope` holds what the client agreed to. It is checked before the rules, so a rule cannot let through what the scope leaves out.
+
+```yaml
+scope:
+  targets:
+    - { origin: "http://127.0.0.1:8081", paths: ["^/portal/", "^/api/", "^/login$"] } # without paths: everything
+  exclude:
+    - { path: "^/api/payments/", reason: The payment provider did not agree }
+    - { path: "^/graphql$", operation: "^refund", reason: Refunds go to the bank }
+  signIn: [login.idp.example]
+  assets: [cdn.example]
+  unlistedAssets: refuse # or ask, allow
+  until: 2027-01-15T18:00:00Z
+```
+
+Earlier versions had `targets`, `signIn`, `assets` and `unlistedAssets` at the top level. They now belong under `scope`, and `up` says so when it finds the old form.
+
+`--model` only takes refusals from a model, never targets. It prints what it took, and stops if it cannot tell what an exclusion means. For a group, it refuses the Interactions that the model knows. Pages nobody has mapped yet need a path under `exclude`.
+
+Another program can pass the engagement on standard input with `up -`. The run folder is then `runs/<name>` in the current folder, and `answer` and `requests` take that folder in place of the file.
 
 ## Discover what the traffic does not show
 
@@ -57,11 +83,11 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | File | Holds |
 | --- | --- |
 | `001-alice.har` | Traffic of one State since the last save, target hosts only. Import it with `wasms import har`. |
-| `001-alice.context.jsonl` | One line for each entry of the HAR file: State, who sent it, the tool that caused it, and the script position |
+| `001-alice.context.jsonl` | One line for each entry of the HAR file: State, who sent it, the tool that caused it, the hash of the scope, and the script position |
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
 | `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, keys (shortened), other hosts, and places that were not worked out |
-| `log.jsonl` | Tool calls, requests, refusals, sign-ins, person requests and WebSocket messages |
+| `log.jsonl` | Tool calls, requests, refusals, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
 
 HAR files contain the test passwords and codes that were sent. Use accounts made for testing.
@@ -82,4 +108,4 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.

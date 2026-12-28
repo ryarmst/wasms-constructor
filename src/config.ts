@@ -1,9 +1,8 @@
-import { readFile, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { parse } from "yaml";
 import * as z from "zod";
 
-const regex = z.string().refine((s) => {
+export const regex = z.string().refine((s) => {
   try {
     new RegExp(s, "i");
     return true;
@@ -65,12 +64,32 @@ const origin = z.string().transform((s, ctx) => {
 
 const hostname = z.string().regex(/^[a-z0-9.-]+$/, "use a lower-case host name");
 
-const Config = z.strictObject({
-  name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),
-  targets: z.array(origin).min(1),
+const Exclusion = z
+  .strictObject({
+    /** Matched against the whole address, with and without its query. */
+    url: regex.optional(),
+    path: regex.optional(),
+    method: z.string().optional(),
+    /** A GraphQL or SOAP operation, or a JSON-RPC method. */
+    operation: regex.optional(),
+    reason: z.string().min(1),
+  })
+  .refine((e) => e.path !== undefined || e.url !== undefined, "an exclusion needs a path or a url");
+
+const Scope = z.strictObject({
+  /** `paths` are matched from the first character on. Without them the whole origin is in scope. */
+  targets: z.array(z.strictObject({ origin, paths: z.array(regex).min(1).optional() })).min(1),
+  exclude: z.array(Exclusion).default([]),
   signIn: z.array(hostname).default([]),
   assets: z.array(hostname).default([]),
-  unlistedAssets: z.enum(["allow", "ask"]).default("ask"),
+  unlistedAssets: z.enum(["allow", "ask", "refuse"]).default("ask"),
+  /** After this nothing is sent any more. */
+  until: z.iso.datetime({ offset: true, error: "use a date and time with a zone, such as 2027-01-15T18:00:00Z" }).optional(),
+});
+
+const Config = z.strictObject({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),
+  scope: Scope,
   /** Accept certificates that do not verify, on target hosts. */
   invalidCertificates: z.boolean().default(false),
   secretsFile: z.string().default("secrets.yaml"),
@@ -87,37 +106,35 @@ const Config = z.strictObject({
 });
 
 export type Config = z.output<typeof Config>;
+export type ScopeConfig = z.output<typeof Scope>;
+export type ExclusionConfig = z.output<typeof Exclusion>;
 export type RuleConfig = z.output<typeof Rule>;
 export type StateConfig = z.output<typeof State>;
 
-const Secret = z.strictObject({ username: z.string().optional(), password: z.string().optional(), totp: z.string().optional(), value: z.string().optional() });
-export type Secret = z.output<typeof Secret>;
-
 export class ConfigError extends Error {}
 
-function check<T extends z.ZodType>(schema: T, value: unknown, file: string): z.output<T> {
+export function check<T extends z.ZodType>(schema: T, value: unknown, file: string): z.output<T> {
   const result = schema.safeParse(value);
   if (result.success) return result.data;
   throw new ConfigError(`${file}:\n${result.error.issues.map((i) => `  ${i.path.join(".") || "(top level)"}: ${i.message}`).join("\n")}`);
 }
 
 export function parseConfig(text: string, file = "engagement"): Config {
-  return check(Config, parse(text), file);
+  const value: unknown = parse(text);
+  const moved = ["targets", "signIn", "assets", "unlistedAssets"].filter((k) => value && typeof value === "object" && k in value);
+  if (moved.length) throw new ConfigError(`${file}: ${moved.join(", ")} now belong under scope, and a target is written { origin: "http://127.0.0.1:8081" }`);
+  return check(Config, value, file);
 }
 
-export async function loadConfig(file: string): Promise<{ config: Config; secrets: Map<string, Secret> }> {
-  const config = parseConfig(await readFile(file, "utf8"), file);
-  const needed = config.states.flatMap((s) => (s.secret ? [s.secret] : []));
-  const secrets = new Map<string, Secret>();
-  if (needed.length) {
-    const path = resolve(dirname(file), config.secretsFile);
-    const info = await stat(path).catch(() => undefined);
-    if (!info) throw new ConfigError(`${path}: not found, and States need ${needed.join(", ")}`);
-    if (process.platform !== "win32" && info.mode & 0o077) throw new ConfigError(`${path}: other users can read it. Run: chmod 600 ${path}`);
-    for (const [name, secret] of Object.entries(check(z.record(z.string(), Secret), parse(await readFile(path, "utf8")), path))) secrets.set(name, secret);
-    for (const name of needed) if (!secrets.has(name)) throw new ConfigError(`${path}: no secret named ${name}`);
-  }
-  return { config, secrets };
+/** Reads a configuration from a file, or from standard input when the file is `-`. */
+export async function loadConfig(file: string, stdin: AsyncIterable<Buffer> = process.stdin): Promise<Config> {
+  let text: string;
+  if (file === "-") {
+    const chunks: Buffer[] = [];
+    for await (const c of stdin) chunks.push(c);
+    text = Buffer.concat(chunks).toString("utf8");
+  } else text = await readFile(file, "utf8");
+  return parseConfig(text, file === "-" ? "standard input" : file);
 }
 
 export function duration(text: string): number {

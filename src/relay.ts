@@ -58,11 +58,13 @@ export class WebSocketRelay {
     const facts = classify({ method: "GET", url, headers: request.headers, body: Buffer.alloc(0) });
     const decision = policy.decide("GET", url, facts);
     if (decision.action !== "allow") return refuse(reason(decision), true);
+    const credential = state.config.signIn === "static" ? await state.staticHeader().catch((err: Error) => err) : undefined;
+    if (credential instanceof Error) return refuse(credential.message, true);
     const limit = await policy.spend(facts);
     if (limit) return refuse(limit, true);
 
     const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => !/^(connection|upgrade|sec-websocket-.*|proxy-.*)$/.test(name)));
-    if (state.config.signIn === "static") headers[state.config.header.toLowerCase()] = state.secret?.value;
+    if (credential !== undefined) headers[state.config.header.toLowerCase()] = credential;
     const protocols = (request.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim()).filter(Boolean);
     const upstream = new WebSocket(url, protocols, { headers: headers as Record<string, string>, agent: this.agent(url), maxPayload: MAX_MESSAGE, followRedirects: false });
     this.upstreams.add(upstream);

@@ -23,6 +23,8 @@ export function extractScripts(scripts: Script[], within = 60_000): Promise<Extr
       finish();
     };
     worker.once("message", (result: Extracted) => end(() => done(result)));
+    // After a message or an error this changes nothing.
+    worker.once("exit", (code) => end(() => fail(new Error(`reading the scripts ended early, with code ${code}`))));
     worker.once("error", (err: Error & { code?: string }) => end(() => fail(err.code === "ERR_WORKER_OUT_OF_MEMORY" ? new Error(`the scripts need more than ${MEMORY_MB} MB to read; analyze fewer at a time`) : err)));
   });
 }

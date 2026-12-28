@@ -152,6 +152,6 @@ export class Leads {
   }
 
   refused(seen: Pick<Seen, "method" | "url" | "operations">, rule: string) {
-    for (const lead of this.matching(seen)) if (lead.status === "open") this.settle(lead.id, "blocked", `rule: ${rule}`);
+    for (const lead of this.matching(seen)) if (lead.status === "open") this.settle(lead.id, "blocked", /^(out of scope|excluded)/.test(rule) ? rule : `rule: ${rule}`);
   }
 }

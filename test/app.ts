@@ -4,8 +4,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
-import { parseConfig, type Config, type Secret } from "../src/config.js";
+import { parseConfig, type Config } from "../src/config.js";
 import { Constructor, type Options } from "../src/constructor.js";
+import type { Secret, SecretProvider } from "../src/secrets.js";
 
 /** The rules of docs/design.md. */
 export const RULES = `
@@ -114,12 +115,20 @@ export async function testServer(more: Record<string, [status: number, type: str
   return result;
 }
 
-export function config(app: TestServer, more = "", states = "states: [{ name: Anonymous }]"): Config {
-  return parseConfig(`name: test\ntargets: ["${app.origin}"]\n${RULES}\n${states}\n${more}`);
+export function config(app: TestServer, more = "", states = "states: [{ name: Anonymous }]", scope = `targets: [{ origin: "${app.origin}" }]`): Config {
+  return parseConfig(`name: test\nscope: { ${scope} }\n${RULES}\n${states}\n${more}`);
 }
 
-export async function started(config: Config, secrets: Record<string, Secret> = {}, options: Options = {}, folder = mkdtempSync(join(tmpdir(), "wasms-constructor-"))): Promise<Constructor> {
-  const c = new Constructor(config, new Map(Object.entries(secrets)), folder, options);
+const isProvider = (s: object): s is SecretProvider => "get" in s && typeof s.get === "function";
+
+/** Secrets in memory, and which of them were asked for. */
+export function memory(secrets: Record<string, Secret>): SecretProvider & { asked: string[] } {
+  const asked: string[] = [];
+  return { asked, missing: async (handles) => handles.filter((h) => !(h in secrets)), get: async (h) => (asked.push(h), secrets[h]!) };
+}
+
+export async function started(config: Config, secrets: Record<string, Secret> | SecretProvider = {}, options: Options = {}, folder = mkdtempSync(join(tmpdir(), "wasms-constructor-"))): Promise<Constructor> {
+  const c = new Constructor(config, isProvider(secrets) ? secrets : memory(secrets), folder, options);
   await c.start();
   return c;
 }

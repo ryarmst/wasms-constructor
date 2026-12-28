@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -10,16 +10,21 @@ import { ConfigError, loadConfig, parseConfig } from "./config.js";
 import { Constructor } from "./constructor.js";
 import { listen } from "./http.js";
 import { Leads } from "./leads.js";
+import { exclusionsOf } from "./model.js";
 import type { PersonRequest } from "./person.js";
 import { isScript, readHar, typeOf } from "./recorder.js";
+import { FileSecrets } from "./secrets.js";
 
 const USAGE = `Usage:
-  wasms-constructor up <engagement.yaml> [--port 4747] [--show-browser]
+  wasms-constructor up <engagement.yaml> [--port 4747] [--show-browser] [--model <folder> [--engagement <name>]]
   wasms-constructor requests <engagement.yaml>
   wasms-constructor analyze <capture.har> --out <folder>         finds leads in a recording, without sending anything
   wasms-constructor answer <engagement.yaml> <id> [--refuse]     the code is read from the terminal
 
---port must be the same for all three.`;
+--port must be the same for up, requests and answer.
+--model takes what a WASMS application folder leaves out, and never adds to the scope.
+With - in place of the file, up reads the engagement from standard input and keeps its runs in the current folder.
+requests and answer also take that run folder, runs/<name>, in place of the file.`;
 
 const folderOf = (file: string, name: string) => join(dirname(resolve(file)), "runs", name);
 // What an application or the agent wrote must not move the cursor or recolour the terminal.
@@ -30,29 +35,36 @@ function describe(r: PersonRequest): string {
   return `[${r.id}] ${r.kind} for ${r.state} on ${plain(r.host)}, expires ${new Date(r.expires).toLocaleTimeString()}\n  ${who}: ${plain(r.question)}${r.picture ? `\n  Picture of the page: ${r.picture}` : ""}`;
 }
 
-async function up(file: string, port: number, showBrowser: boolean) {
-  const { config, secrets } = await loadConfig(file);
-  for (const target of config.targets) {
+async function up(file: string, port: number, showBrowser: boolean, model?: { folder: string; engagement?: string }) {
+  const config = await loadConfig(file);
+  const secrets = new FileSecrets(resolve(dirname(file), config.secretsFile));
+  const targets = config.scope.targets.map((t) => t.origin);
+  for (const target of targets) {
     const host = new URL(target).hostname.replace(/^\[|\]$/g, "");
     if (/^[\d.]+$|:/.test(host) && addressKind(host) !== "local") throw new ConfigError(`${target}: this version works on local test applications only`);
   }
+  const left = model && exclusionsOf(model.folder, model.engagement);
+  if (left) console.log(`${left.exclusions.length} exclusions from ${model.folder}${left.engagement ? `, Engagement ${plain(left.engagement)}` : ", which has no Engagement"}${left.notes.map((b) => `\n  ${plain(b)}`).join("")}\n`);
   const c = new Constructor(config, secrets, folderOf(file, config.name), {
     headless: !showBrowser,
-    tell: (r) => console.log(`\n${describe(r)}\n  Answer: wasms-constructor answer ${file} ${r.id}${port === 4747 ? "" : ` --port ${port}`}\n`),
+    exclusions: left?.exclusions ?? [],
+    tell: (r) => console.log(`\n${describe(r)}\n  Answer: wasms-constructor answer ${file === "-" ? join("runs", config.name) : file} ${r.id}${port === 4747 ? "" : ` --port ${port}`}\n`),
   });
   await c.start();
   const http = await listen(c, port).catch(async (err) => {
     await c.stop();
     throw err;
   });
-  console.log(`${config.name}: ${config.targets.join(", ")}
+  // Before the text that offers Ctrl+C, or an early one would end the process without saving.
+  const stopped = new Promise<void>((done) => process.once("SIGINT", done).once("SIGTERM", done));
+  console.log(`${config.name}: ${targets.join(", ")}
 Run folder: ${c.folder}
 
 Add it to a harness with:
   claude mcp add --transport http constructor http://127.0.0.1:${http.port}/mcp --header "Authorization: Bearer ${c.tokens.agent}"
 
 Stop with Ctrl+C. Traffic that is not saved yet is saved then.`);
-  await new Promise<void>((done) => process.once("SIGINT", done).once("SIGTERM", done));
+  await stopped;
   await http.close();
   await c.stop();
   for (const s of c.recorder.save()) console.log(`Saved ${s.entries} exchanges of ${s.state}: ${s.har}`);
@@ -87,9 +99,9 @@ async function readSecret(prompt: string): Promise<string> {
 }
 
 async function operator(file: string, port: number, body?: unknown): Promise<unknown> {
-  const { name } = parseConfig(readFileSync(file, "utf8"), file);
-  const tokens = join(folderOf(file, name), "tokens.json");
-  if (!existsSync(tokens)) throw new ConfigError(`${name} has not been started`);
+  const folder = statSync(file).isDirectory() ? file : folderOf(file, parseConfig(readFileSync(file, "utf8"), file).name);
+  const tokens = join(folder, "tokens.json");
+  if (!existsSync(tokens)) throw new ConfigError(`${folder}: no run was started here`);
   const { operator } = JSON.parse(readFileSync(tokens, "utf8")) as { operator: string };
   const response = await fetch(`http://127.0.0.1:${port}/requests`, { headers: { authorization: `Bearer ${operator}`, "content-type": "application/json" }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) }).catch(() => {
     throw new ConfigError(`nothing answers on port ${port}; is \`wasms-constructor up\` running?`);
@@ -100,7 +112,7 @@ async function operator(file: string, port: number, body?: unknown): Promise<unk
 }
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, help: { type: "boolean", default: false } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, model: { type: "string" }, engagement: { type: "string" }, help: { type: "boolean", default: false } } });
   const [command, file, id] = positionals;
   const port = Number(values.port);
   if (values.help || !command || !file || !Number.isInteger(port)) {
@@ -108,7 +120,7 @@ async function main() {
     process.exitCode = values.help ? 0 : 2;
     return;
   }
-  if (command === "up") return up(file, port, values["show-browser"]!);
+  if (command === "up") return up(file, port, values["show-browser"]!, values.model ? { folder: values.model, ...(values.engagement ? { engagement: values.engagement } : {}) } : undefined);
   if (command === "analyze" && values.out) return analyzeFile(file, values.out);
   if (command === "requests") {
     const open = (await operator(file, port)) as PersonRequest[];

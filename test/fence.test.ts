@@ -177,7 +177,7 @@ describe("addresses", () => {
   it("refuses hosts by the address they resolve to", async () => {
     const names: Record<string, string[]> = { "metadata.test": ["::ffff:169.254.169.254"], "inside.test": ["127.0.0.1"], "moved.test": ["93.184.215.14"] };
     const port = outside.port;
-    const strict = await started({ ...config(app, "assets: [inside.test, metadata.test]"), targets: [app.origin, `http://moved.test:${port}`] }, {}, { lookup: async (h) => names[h] ?? [] });
+    const strict = await started(config(app, "", undefined, `targets: [{ origin: "${app.origin}" }, { origin: "http://moved.test:${port}" }], assets: [inside.test, metadata.test]`), {}, { lookup: async (h) => names[h] ?? [] });
     try {
       // moved.test is a target whose name now points at a public address.
       const sent = await strict.send({ state: S, method: "GET", url: `http://moved.test:${port}/` });

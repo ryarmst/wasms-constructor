@@ -52,6 +52,17 @@ function describeAnalysis(a: Analysis, folder: string): string {
   ].join("\n");
 }
 
+function describeScope(c: Constructor): string[] {
+  const { targets, until } = c.config.scope;
+  const { exclusions } = c.policy.scope;
+  const shown = exclusions.slice(0, 30).map((e) => `  ${[e.method, e.path ?? e.url, e.operation && `operation ${e.operation}`].filter(Boolean).join(" ")}: ${e.reason}`);
+  return [
+    `Targets: ${targets.map((t) => (t.paths ? `${t.origin} (only ${t.paths.join(", ")})` : t.origin)).join(", ")}`,
+    ...(until ? [`The engagement ends at ${until}. Nothing is sent after that.`] : []),
+    ...(shown.length ? ["Excluded, whatever the rules say:", ...shown, ...(exclusions.length > shown.length ? [`  and ${exclusions.length - shown.length} more`] : [])] : []),
+  ];
+}
+
 export function createServer(c: Constructor): McpServer {
   const server = new McpServer({ name: "wasms-constructor", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const state = z.string().describe("The State to act as, by name.");
@@ -95,7 +106,7 @@ export function createServer(c: Constructor): McpServer {
     async () => {
       const { limits } = c.config;
       const { used, refusals, refusedHosts } = c.policy;
-      const lines = [`Targets: ${c.config.targets.join(", ")}`, "", "States:"];
+      const lines = [...describeScope(c), "", "States:"];
       for (const s of c.sessions) {
         const { finished, open } = c.recorder.unsaved(s.name);
         lines.push(`  ${s.name}: owner ${s.owner}, ${s.config.signIn ? `session ${s.session}${s.detail ? ` (${s.detail})` : ""}` : "no sign-in"}, ${finished} exchanges not saved${open ? `, ${open} open` : ""}`);
@@ -217,7 +228,7 @@ export function createServer(c: Constructor): McpServer {
       }
       if (a.action === "add") {
         if (!a.url || !a.reason) throw new Error("add needs url and reason");
-        const url = /^https?:/.test(a.url) ? a.url : `${c.config.targets[0]}/${a.url.replace(/^\//, "")}`;
+        const url = /^https?:/.test(a.url) ? a.url : `${c.origin}/${a.url.replace(/^\//, "")}`;
         const { lead, isNew } = c.leads.add({ kind: a.kind ?? "request", ...(a.method ? { method: a.method.toUpperCase() } : {}), url, ...(a.body ? { body: a.body } : {}), from: [{ how: "agent", where: a.reason }] });
         return `${isNew ? "Added" : "Known already"}: ${lead.id}`;
       }
@@ -227,7 +238,7 @@ export function createServer(c: Constructor): McpServer {
       const describe = (l: Lead) => {
         if (l.status !== "open" || l.kind !== "request" || !l.method || l.baseUnknown) return describeLead(l);
         const r = c.checkRules(l.method, l.url.replace(/[{}]/g, ""), { "content-type": "application/json" }, l.body.length ? JSON.stringify(Object.fromEntries(l.body.map((b) => [b, 1]))) : "");
-        return `${describeLead(l)}${r.action === "allow" ? "" : `\n    a rule would refuse it: ${r.rule}`}`;
+        return `${describeLead(l)}${r.action === "allow" ? "" : `\n    it would be refused: ${r.rule}`}`;
       };
       return `${all.length} ${a.status ?? "open"} leads${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
     },
@@ -241,7 +252,7 @@ export function createServer(c: Constructor): McpServer {
 
   tool(
     "check_rules",
-    "Says what the rules would do with a request, without sending it.",
+    "Says what the scope and the rules would do with a request, without sending it.",
     z.object({ method: z.string(), url: z.string(), headers: z.record(z.string(), z.string()).default({}), body: z.string().default("") }),
     async (args) => {
       const r = c.checkRules(args.method, args.url, args.headers, args.body);

@@ -41,6 +41,9 @@ export class Recorder {
   /** One line for each finished exchange, for telling the agent what its action caused. */
   readonly recent: Array<{ state: string; at: number; line: string; isPage: boolean }> = [];
 
+  /** The hash of the scope under which everything is sent. */
+  scope = "";
+
   /** Called for each finished exchange. */
   onExchange: (e: Exchange) => void = () => {};
 
@@ -51,7 +54,7 @@ export class Recorder {
   }
 
   log(type: string, data: Record<string, unknown>) {
-    appendFileSync(join(this.folder, "log.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), type, ...data })}\n`, { mode: 0o600 });
+    appendFileSync(join(this.folder, "log.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), type, scope: this.scope, ...data })}\n`, { mode: 0o600 });
   }
 
   begin(exchange: Exchange) {
@@ -109,8 +112,10 @@ export class Recorder {
   /** Everything recorded in this folder, saved or not. */
   exchanges(): Exchange[] {
     const saved = readdirSync(this.folder).filter((f) => f.endsWith(".har")).sort().flatMap((f) => {
-      const context = readFileSync(join(this.folder, f.replace(/\.har$/, ".context.jsonl")), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id: string; state: string; by: string; how: string });
-      return readHar(readFileSync(join(this.folder, f), "utf8")).map((e) => ({ ...e, ...context[Number(e.id)]! }));
+      // The program may have ended between writing the two files.
+      const beside = join(this.folder, f.replace(/\.har$/, ".context.jsonl"));
+      const context = (existsSync(beside) ? readFileSync(beside, "utf8") : "").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id: string; state: string; by: string; how: string });
+      return readHar(readFileSync(join(this.folder, f), "utf8")).map((e) => ({ ...e, ...context[Number(e.id)] }));
     });
     return [...saved, ...this.finished];
   }
@@ -130,7 +135,7 @@ export class Recorder {
       const base = join(this.folder, `${number}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
       const har = { log: { version: "1.2", creator: { name: "wasms-constructor", version: "0.1.0" }, entries: exchanges.map(harEntry) } };
       writeFileSync(`${base}.har`, JSON.stringify(har), { mode: 0o600 });
-      const context = exchanges.map((e, entry) => ({ entry, id: e.id, state: e.state, by: e.by, how: e.how, ...this.takeInitiator(e) }));
+      const context = exchanges.map((e, entry) => ({ entry, id: e.id, state: e.state, by: e.by, how: e.how, scope: this.scope, ...this.takeInitiator(e) }));
       writeFileSync(`${base}.context.jsonl`, `${context.map((c) => JSON.stringify(c)).join("\n")}\n`, { mode: 0o600 });
       const counts = Map.groupBy(exchanges, (e) => `${e.method} ${new URL(e.url).origin}${new URL(e.url).pathname} ${e.response!.status}`);
       this.log("save", { state: name, har: `${base}.har`, entries: exchanges.length });

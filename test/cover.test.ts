@@ -93,7 +93,7 @@ describe("the tools", () => {
 
   it("lists leads and says which ones a rule would refuse", async () => {
     const text = await call("leads", { kind: "request", text: "role" });
-    expect(text).toMatch(/1 open leads[\s\S]*PUT .*\/role[\s\S]*body: role[\s\S]*a rule would refuse it: no identity changes/);
+    expect(text).toMatch(/1 open leads[\s\S]*PUT .*\/role[\s\S]*body: role[\s\S]*it would be refused: no identity changes/);
   });
 
   it("settles leads from traffic, and tries a made-up path for a 403", async () => {
