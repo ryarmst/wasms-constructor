@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Classified } from "./classify.js";
-import type { ExclusionConfig, ScopeConfig } from "./config.js";
+import { ConfigError, type ExclusionConfig, type ScopeConfig } from "./config.js";
 import { decode, pathForms } from "./rules.js";
 
 /** One thing that must not be requested. A request is excluded when everything that is given matches. */
@@ -50,10 +50,10 @@ export class Scope {
     this.compiled = this.exclusions.map((exclusion) => ({ exclusion, url: compile(exclusion.url), path: compile(exclusion.path), operation: compile(exclusion.operation) }));
   }
 
-  /** The same scope with more exclusions or an earlier end. There is no way to make it wider. */
+  /** The same scope with more exclusions or an earlier end. There is no way to make it wider: a later end is an error. */
   narrow({ exclude = [], until }: { exclude?: ExclusionConfig[]; until?: string }): Scope {
-    const earlier = until !== undefined && (this.config.until === undefined || Date.parse(until) < Date.parse(this.config.until)) ? { until } : {};
-    return new Scope({ ...this.config, ...earlier, exclude: [...this.config.exclude, ...exclude] }, this.fromModel);
+    if (until !== undefined && this.config.until !== undefined && Date.parse(until) > Date.parse(this.config.until)) throw new ConfigError(`the engagement ends at ${this.config.until}, and a run cannot make that later`);
+    return new Scope({ ...this.config, ...(until === undefined ? {} : { until }), exclude: [...this.config.exclude, ...exclude] }, this.fromModel);
   }
 
   get ended(): boolean {

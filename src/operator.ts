@@ -16,7 +16,7 @@ const actions = {
   "/requests": z.strictObject({ id: z.string(), value: z.string().max(1000).optional(), refuse: z.boolean().optional() }),
   "/approvals": z.strictObject({ ids: z.array(z.string()).min(1).max(200), choice: z.enum(["once", "run", "always", "refuse"]) }),
   "/hosts": z.strictObject({ host: z.string(), allow: z.boolean() }),
-  "/rules": z.strictObject({ rules: z.array(Rule).max(200) }),
+  "/rules": z.strictObject({ rules: z.array(Rule).max(200), version: z.number() }),
   "/scope": z.strictObject({ exclude: z.array(Exclusion).max(100).optional(), until: z.iso.datetime({ offset: true }).optional() }),
   "/sign-in": z.strictObject({ state: z.string() }),
 };
@@ -40,10 +40,14 @@ export function snapshot(c: Constructor) {
     approvals: [...approvals.open, ...approvals.all.filter((a) => a.status !== "open").sort((a, b) => b.last - a.last).slice(0, 50)].map(shown),
     hosts: [...policy.wantedAssets].filter(([host, w]) => !w.refused && !policy.addedAssets.has(host)).map(([host, w]) => ({ host, ...w })),
     rules: policy.rules,
+    /** Goes back with a change of the rules. */
+    rulesVersion: policy.rulesVersion,
+    /** What "always allow" added in this run. A client that missed the event finds it here. */
+    alwaysRules: approvals.alwaysRules,
   };
 }
 
-/** Carries out one action. Throws a ConfigError with the reason when it cannot. */
+/** Carries out one action and returns the state after it. Throws a ConfigError with the reason when it cannot. */
 export async function act(c: Constructor, path: Path, body: unknown, options: OperatorOptions): Promise<unknown> {
   const { policy, recorder } = c;
   switch (path) {
@@ -71,14 +75,21 @@ export async function act(c: Constructor, path: Path, body: unknown, options: Op
       if (problem) throw new ConfigError(problem);
       if (choice === "always") {
         const rules = new Map(policy.approvals.all.filter((a) => ids.includes(a.id)).map((a) => [JSON.stringify(a.always), a.always!]));
+        // All of them hold for this run before any is written to a file, which can fail.
+        policy.changeRules([...rules.values(), ...policy.rules]);
+        const failed = new Set<string>();
         for (const rule of rules.values()) {
-          policy.rules.unshift(rule);
+          policy.approvals.alwaysRules.push(rule);
           recorder.log("rule-always", { rule });
           try {
             options.keepRule?.(rule);
           } catch (err) {
-            throw new ConfigError(`it holds for this run, but could not be kept for later: ${(err as Error).message}`);
+            failed.add((err as Error).message);
           }
+        }
+        if (failed.size) {
+          c.changed();
+          throw new ConfigError(`allowed for this run, but not kept for later: ${[...failed].join("; ")}`);
         }
       }
       break;
@@ -93,10 +104,13 @@ export async function act(c: Constructor, path: Path, body: unknown, options: Op
       recorder.log("asset-host", { host, allow });
       break;
     }
-    case "/rules":
-      policy.rules = check(actions[path], body, path).rules;
-      recorder.log("rules", { rules: policy.rules });
+    case "/rules": {
+      const { rules, version } = check(actions[path], body, path);
+      if (version !== policy.rulesVersion) throw new ConfigError("the rules changed in the meantime. Look at them again.");
+      policy.changeRules(rules);
+      recorder.log("rules", { rules });
       break;
+    }
     case "/scope": {
       const { exclude, until } = check(actions[path], body, path);
       policy.scope = policy.scope.narrow({ ...(exclude ? { exclude } : {}), ...(until ? { until } : {}) });
@@ -106,11 +120,21 @@ export async function act(c: Constructor, path: Path, body: unknown, options: Op
     }
     case "/sign-in": {
       const { state } = check(actions[path], body, path);
-      // The result shows in the State's row. A person may be needed for it, which can take minutes.
-      void c.signIn(state).catch((err: Error) => recorder.log("sign-in-failed", { state, why: err.message.split("\n")[0] }));
+      // It can take minutes when a person is needed. What is wrong at once is told at once, and the rest shows in the State's row.
+      let answered = false;
+      const result = await Promise.race([
+        c.signIn(state).catch((err: Error) => {
+          const why = err.message.split("\n")[0]!;
+          if (answered) recorder.log("sign-in-failed", { state, why });
+          return { done: true, ok: false, detail: why };
+        }),
+        new Promise<undefined>((done) => setTimeout(done, 500)),
+      ]);
+      answered = true;
+      if (result && "ok" in result && !result.ok) throw new ConfigError(result.detail);
       break;
     }
   }
   c.changed();
-  return { ok: true };
+  return { ok: true, state: snapshot(c) };
 }

@@ -57,6 +57,8 @@ export function pathForms(pathname: string): { all: string[]; permitted: string[
   return { all: [...new Set(all)], permitted: [...new Set(permitted)] };
 }
 
+export const portOf = (url: URL) => Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
+
 const has = (kinds: ReadonlySet<RequestKind>, ...wanted: RequestKind[]) => wanted.some((k) => kinds.has(k));
 
 function matches(rule: RuleConfig, subject: Subject): boolean {
@@ -69,6 +71,7 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
   if (match.kind && !classified.kinds.has(match.kind)) return false;
   if (match.method && match.method.toUpperCase() !== subject.method.toUpperCase()) return false;
   if (match.host && match.host.toLowerCase() !== url.hostname) return false;
+  if (match.port && match.port !== portOf(url)) return false;
   if (match.path && !onPath(new RegExp(match.path, "i"))) return false;
   if (match.operation) {
     const re = new RegExp(match.operation, "i");

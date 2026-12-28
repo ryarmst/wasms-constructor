@@ -16,6 +16,7 @@ const Match = z.strictObject({
   kind: z.enum(["read", "write", "destructive", "opaque"]).optional(),
   method: z.string().optional(),
   host: z.string().optional(),
+  port: z.number().int().min(1).max(65535).optional(),
   path: regex.optional(),
   operation: regex.optional(),
   bodyField: z.union([z.string(), z.array(z.string()).min(1)]).optional(),

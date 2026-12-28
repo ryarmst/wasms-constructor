@@ -64,10 +64,10 @@ export async function listen(c: Constructor, port: number, options: OperatorOpti
     const send = (value: unknown) => {
       // A client that stopped reading must not fill the memory.
       if (response.writableLength > MAX_BEHIND) response.destroy();
-      else response.write(`${JSON.stringify(value)}\n`);
+      else if (!response.destroyed) response.write(`${JSON.stringify(value)}\n`);
     };
     const watcher = { log: (entry: unknown) => send({ type: "log", entry }), state: () => send({ type: "state", state: snapshot(c) }) };
-    const beat = setInterval(() => response.write("\n"), 10_000);
+    const beat = setInterval(() => response.destroyed || response.write("\n"), 10_000);
     watchers.add(watcher);
     // Only a client that says a person is looking makes requests wait for one.
     const attended = new URL(request.url!, "http://x").searchParams.has("attended");

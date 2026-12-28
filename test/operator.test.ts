@@ -81,7 +81,10 @@ describe("without anyone watching", () => {
     expect(await send("GET", "/later/closed")).toEqual({ refused: "out of scope: asked by phone" });
     expect((await api("/scope", { targets: [{ origin: "http://other.example" }] })).status).toBe(409);
     await api("/scope", { until: "2099-01-01T00:00:00Z" });
-    await api("/scope", { until: "2100-01-01T00:00:00Z" });
+    const later = await api("/scope", { until: "2100-01-01T00:00:00Z", exclude: [{ path: "^/x", reason: "x" }] });
+    expect([later.status, await later.json()]).toEqual([409, { error: expect.stringContaining("cannot make that later") }]);
+    expect(c.policy.scope.exclusions.map((e) => e.reason)).not.toContain("x");
+    expect(readFileSync(join(c.folder, "log.jsonl"), "utf8")).not.toContain("2100-01-01");
     expect(c.policy.scope.config.until).toBe("2099-01-01T00:00:00Z");
     // What was sent before keeps the hash of the scope of that time.
     const [saved] = c.recorder.save("Anonymous");
@@ -96,6 +99,46 @@ describe("without anyone watching", () => {
     expect(await send("DELETE", "/soon/1")).toMatchObject({ status: 200 });
     await api("/scope", { exclude: [{ path: "^/soon/", reason: "closed" }] });
     expect(await send("DELETE", "/soon/1")).toEqual({ refused: "out of scope: closed" });
+  });
+});
+
+describe("over HTTP", () => {
+  const wrong = async (path: string, body: unknown) => {
+    const r = await api(path, body);
+    return [r.status, ((await r.json()) as { error?: string }).error];
+  };
+
+  it("says at once why a State cannot sign in", async () => {
+    expect(await wrong("/sign-in", { state: "Nobody" })).toEqual([409, expect.stringContaining("no State named Nobody")]);
+    await api("/run", { action: "pause" });
+    expect(await wrong("/sign-in", { state: "Alice" })).toEqual([409, expect.stringContaining("the run is paused")]);
+    await api("/run", { action: "resume" });
+    const alice = c.sessions.find((s) => s.name === "Alice")!;
+    await alice.take("person");
+    expect(await wrong("/sign-in", { state: "Alice" })).toEqual([409, expect.stringContaining("Alice is busy")]);
+    alice.release();
+  });
+
+  it("does not lose a rule to a change made from an old view", async () => {
+    const { rules, rulesVersion } = (await (await api("/state")).json()) as { rules: object[]; rulesVersion: number };
+    expect(await wrong("/rules", { rules, version: rulesVersion })).toEqual([200, undefined]);
+    expect(await wrong("/rules", { rules: [], version: rulesVersion })).toEqual([409, expect.stringContaining("changed in the meantime")]);
+    expect(c.policy.rules).toEqual(rules);
+  });
+
+  it("applies every rule of a decision even when the file cannot be written", async () => {
+    const s = await started(config(app));
+    const h = await listen(s, 0, { keepRule: () => { throw new Error("read-only file"); } });
+    try {
+      for (const url of ["/one/1", "/two/x"]) await s.send({ state: "Anonymous", method: "DELETE", url });
+      const r = await fetch(`http://127.0.0.1:${h.port}/approvals`, { method: "POST", headers: { authorization: `Bearer ${s.tokens.operator}` }, body: JSON.stringify({ ids: s.policy.approvals.open.map((a) => a.id), choice: "always" }) });
+      expect([r.status, await r.json()]).toEqual([409, { error: "allowed for this run, but not kept for later: read-only file" }]);
+      for (const url of ["/one/2", "/two/x"]) expect(await s.send({ state: "Anonymous", method: "DELETE", url })).toMatchObject({ status: 200 });
+      expect(s.policy.approvals.alwaysRules).toHaveLength(2);
+    } finally {
+      await h.close();
+      await s.stop();
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import { Approvals, type Approval, type Asked, type Outcome } from "./approvals.
 import type { Classified } from "./classify.js";
 import type { Config, RuleConfig } from "./config.js";
 import type { Reach } from "./dialer.js";
-import { decide, type Decision } from "./rules.js";
+import { decide, portOf, type Decision } from "./rules.js";
 import type { Recorder } from "./recorder.js";
 import { Scope, type Exclusion, type ScopeVerdict } from "./scope.js";
 
@@ -24,7 +24,6 @@ export const bare = (hostname: string) => hostname.replace(/^\[|\]$/g, "");
 const isLoopback = (hostname: string) => hostname === "localhost" || hostname.endsWith(".localhost") || bare(hostname) === "::1" || /^127\./.test(hostname);
 // Browsers send Sec-Fetch-Dest only to HTTPS and loopback, and a page cannot set it.
 const looksLikeAsset = (url: URL, method: string, destination: string) => method === "GET" && ASSET_DESTINATIONS.has(destination) && (url.protocol === "https:" || isLoopback(url.hostname));
-const portOf = (url: URL) => Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
 
 /** Scope, rules and limits: the same decision for pages, scripts, direct requests and WebSocket messages. */
 export const PAUSED = "the run is paused";
@@ -36,7 +35,9 @@ export class Policy {
   readonly used = { total: 0, writes: 0 };
   scope: Scope;
   /** The rules of this run. They begin as those of the configuration, which is never rewritten. */
-  rules: RuleConfig[];
+  rules: readonly RuleConfig[];
+  /** Counts the changes to the rules, so that one made from an old view of them is noticed. */
+  rulesVersion = 0;
   readonly approvals: Approvals;
   /** Set by a person: nothing goes out until they resume. */
   paused = false;
@@ -124,6 +125,11 @@ export class Policy {
     // The scope may have become narrower while a person was deciding.
     const outside = this.scope.check({ url, classified });
     return outside ? { allowed: false, rule: outsideOf(outside) } : outcome;
+  }
+
+  changeRules(rules: readonly RuleConfig[]) {
+    this.rules = rules;
+    this.rulesVersion++;
   }
 
   /** Counts a request against the limits. Waits when the minute is full. Returns the limit that refuses it, if one does. */

@@ -161,14 +161,16 @@ Built so far, all with the operator token:
 | --- | --- |
 | `GET /` | The web page. It holds no data and needs no token; the token comes in the fragment of its address. |
 | `GET /state` | Everything the page shows, apart from the log |
-| `GET /events` | One JSON object per line: the state after each change, and each line of the log. With `?attended`, requests are held for a decision while the connection is open. |
+| `GET /events` | One JSON object per line: the state after each change, and each line of the log. With `?attended`, requests are held for a decision while the connection is open. It begins with the last 300 lines of the log. A client that was away longer finds the rules from *always allow* in the state, and the rest in `log.jsonl`. |
 | `GET /requests`, `GET /pictures/<id>` | Open person requests, and the picture that belongs to one |
 | `POST /requests` | Answers or refuses a person request |
 | `POST /approvals` | Decides one or more requests: `once`, `run`, `always`, `refuse` |
 | `POST /hosts` | Allows or refuses an asset host that pages asked for |
-| `POST /rules`, `POST /scope` | Replaces the rules, or narrows the scope, for this run |
+| `POST /rules`, `POST /scope` | Replaces the rules, or narrows the scope, for this run. New rules come with the `rulesVersion` they were made from, so a change made meanwhile is not lost. |
 | `POST /sign-in` | Signs a State in |
 | `POST /run` | `pause`, `resume`, `stop` |
+
+Each `POST` answers with the state after it, or with status 409 and the reason.
 
 Taking over and handing back, importing and lending a session come with steps 4 and 5. Leads, files and the helper token come with the first extension (C4).
 
@@ -350,7 +352,7 @@ A request that matches `ask` is held for up to 8 seconds if a person is watching
 - **What an approval covers:** State, method, address with its query, operation, body and unusual headers, with values. Fields that change on every request (CSRF tokens, idempotency keys, timestamps, signatures) are left out by name. Approving `role: editor` therefore does not approve `role: admin`. A body that servers could read in different ways, for example JSON with the same member twice, counts byte for byte. One that is too large to show cannot be approved.
 - **When nobody is there,** the run either carries on and leaves the request in the queue (the default), or pauses.
 
-The page groups similar requests into one card. The choices are *allow once*, *allow for this run*, *always allow* and *refuse*. None of them reaches beyond the scope. *Always allow* makes a rule from the method, host, path and operation. A rule cannot hold values, so the page shows its text and says that it covers every State, query and body. It is not offered for a request that cannot be read. The Orchestrator checks an *always allow* rule against the engagement again before storing it, since the engagement may have changed.
+The page groups similar requests into one card. The choices are *allow once*, *allow for this run*, *always allow* and *refuse*. None of them reaches beyond the scope. *Always allow* makes a rule from the method, host, port, path and operation. A rule cannot hold values, so the page shows its text and says that it covers every State, query and body. It is not offered for a request that cannot be read. The Orchestrator checks an *always allow* rule against the engagement again before storing it, since the engagement may have changed.
 
 ## Working with a person
 

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { normaliseField, type Classified } from "./classify.js";
 import type { RuleConfig } from "./config.js";
 import { generalise } from "./leads.js";
+import { portOf } from "./rules.js";
 
 export type Choice = "once" | "run" | "always" | "refuse";
 
@@ -142,6 +143,7 @@ function alwaysRule({ classified: { kinds, operations }, method, url }: Asked, p
     match: {
       method,
       host: url.hostname,
+      port: portOf(url),
       path: `^${path.split("{id}").map(escape).join("[^/]+")}$`,
       kind: kinds.has("destructive") ? "destructive" : kinds.has("write") ? "write" : "read",
       ...(operations.length ? { operation: `^(${operations.map(escape).join("|")})$` } : {}),
@@ -154,6 +156,7 @@ export class Approvals {
   private readonly byKey = new Map<string, Approval>();
   private readonly waiting = new Map<string, Set<() => void>>();
   private readonly heldBy = new Map<string, number>();
+  readonly alwaysRules: RuleConfig[] = [];
   /** How many clients are showing the queue to someone. Requests are held only then. */
   watchers = 0;
 
@@ -183,14 +186,16 @@ export class Approvals {
     const { key, approval } = describe(asked);
     let known = this.byKey.get(key);
     const now = Date.now();
+    // One that was used up waits again, and so does one whose rule was taken back. Otherwise it would not come here.
+    const asksAnew = !known || known.status === "used" || known.status === "always";
     if (!known) {
       if (this.open.length >= MAX_OPEN) return { allowed: false, rule: `${rule} (needs a person's approval, and ${MAX_OPEN} requests are waiting already)` };
       known = { ...approval, id: randomBytes(4).toString("hex"), count: 0, first: now, last: now, status: "open" };
       this.byKey.set(key, known);
-    } else if (known.status === "used" || known.status === "always") known.status = "open"; // It would not come here if the rule still held.
+    } else if (asksAnew) known.status = "open";
     known.count++;
     known.last = now;
-    if (known.status === "open" && known.count === 1) {
+    if (asksAnew) {
       this.log("approval-asked", { id: known.id, state: known.state, method: known.method, url: known.url, rule });
       this.onNew(known);
     }

@@ -52,6 +52,7 @@ async function act(path, body) {
     const r = await fetch(path, { method: "POST", headers: { ...headers(), "content-type": "application/json" }, body: JSON.stringify(body) });
     const answer = await r.json();
     problem(r.ok ? "" : answer.error);
+    if (r.ok) render(answer.state);
     return r.ok;
   } catch {
     problem("The constructor does not answer.");
@@ -70,7 +71,11 @@ function personCard(r) {
   };
   const card = make("div", { className: "card" }, make("h3", { text: `${r.state}: ${r.kind === "code" ? "a code is needed" : "something to do"} on ${r.host}` }), make("p", { text: r.raisedBy === "agent" ? `The agent says: ${r.question}` : r.question }));
   if (r.hasPicture)
-    void fetch(`/pictures/${r.id}`, { headers: headers() }).then((p) => p.blob()).then((b) => form.before(make("img", { src: URL.createObjectURL(b), alt: `The page of ${r.state} when this was asked` })));
+    void fetch(`/pictures/${r.id}`, { headers: headers() }).then(async (p) => {
+      if (!p.ok) return;
+      const src = URL.createObjectURL(await p.blob());
+      form.before(make("img", { src, alt: `The page of ${r.state} when this was asked`, onload: () => URL.revokeObjectURL(src) }));
+    }).catch(() => {});
   card.append(form);
   return card;
 }
@@ -167,7 +172,12 @@ function render(s) {
 
   sync($("rules"), s.rules.map((rule, i) => ({ rule, i })), (x) => `${x.i} ${JSON.stringify(x.rule)}`, ({ rule, i }) => {
     const then = make("select", { ariaLabel: `What the rule ${rule.name} does` }, ...["allow", "ask", "refuse"].map((v) => make("option", { text: v, value: v, selected: v === rule.then })));
-    then.onchange = () => act("/rules", { rules: current.rules.map((r, k) => (k === i ? { ...r, then: then.value } : r)) });
+    then.onchange = async () => {
+      then.disabled = true;
+      // The version is that of the rules on the screen, so a rule added meanwhile is not lost.
+      if (!(await act("/rules", { rules: current.rules.map((r, k) => (k === i ? { ...r, then: then.value } : r)), version: current.rulesVersion }))) then.value = rule.then;
+      then.disabled = false;
+    };
     return make("li", {}, then, ` ${show(rule.name)} `, make("code", { className: "quiet", text: JSON.stringify(rule.match) }));
   });
 
@@ -224,6 +234,7 @@ async function watch() {
         if (sessionStorage.getItem(KEY)) problem("This token does not fit. A new run folder has a new one.");
         return sessionStorage.removeItem(KEY);
       }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       // The server begins with the latest lines again.
       log = [];
       $("log").replaceChildren();

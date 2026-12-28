@@ -89,7 +89,7 @@ Earlier versions had `targets`, `signIn`, `assets` and `unlistedAssets` at the t
 
 `--model` only takes refusals from a model, never targets. It prints what it took, and stops if it cannot tell what an exclusion means. For a group, it refuses the Interactions that the model knows. Pages nobody has mapped yet need a path under `exclude`.
 
-Another program can pass the engagement on standard input with `up -`. The run folder is then `runs/<name>` in the current folder, and `answer`, `approve` and `requests` take that folder in place of the file. An *always allow* rule is then only written to the log, as `rule-always`, for that program to store.
+Another program can pass the engagement on standard input with `up -`. The run folder is then `runs/<name>` in the current folder, and `answer`, `approve` and `requests` take that folder in place of the file. An *always allow* rule is then not stored. That program finds it in the log as `rule-always`, and in `alwaysRules` of `GET /state`.
 
 ## Discover what the traffic does not show
 

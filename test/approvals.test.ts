@@ -83,6 +83,23 @@ describe("the queue", () => {
     expect(q.all).toHaveLength(1);
   });
 
+  it("tells about a request again when it needs a new decision", async () => {
+    const told: string[] = [];
+    const logged: string[] = [];
+    const q = new Approvals((type) => void logged.push(type), (a) => void told.push(a.status), 200);
+    const ask = () => q.ask(asked(EDITOR), true);
+    await ask();
+    await ask();
+    expect(told).toHaveLength(1);
+    for (const choice of ["once", "always"] as const) {
+      q.decide([q.all[0]!.id], choice);
+      if (choice === "once") await ask();
+      told.length = logged.length = 0;
+      expect((await ask()).allowed).toBe(false);
+      expect([told, logged]).toEqual([["open"], ["approval-asked"]]);
+    }
+  });
+
   it("holds a request only while someone is watching", async () => {
     const q = queue();
     const time = async () => {
@@ -128,11 +145,13 @@ describe("always", () => {
   };
 
   it("covers the same kind of request and no more", async () => {
-    expect(await rule({ method: "DELETE", url: "/orders/1042/lines" })).toEqual({ name: "approved: DELETE /orders/{id}/lines", match: { method: "DELETE", host: "x.example", path: "^/orders/[^/]+/lines$", kind: "destructive" }, then: "allow" });
+    expect(await rule({ method: "DELETE", url: "/orders/1042/lines" })).toEqual({ name: "approved: DELETE /orders/{id}/lines", match: { method: "DELETE", host: "x.example", port: 80, path: "^/orders/[^/]+/lines$", kind: "destructive" }, then: "allow" });
     expect(await covers({ url: "/orders/1" }, { url: "/orders/2" })).toBe(true);
     expect(await covers({ url: "/orders/1" }, { url: "/orders/2/refund" })).toBe(false);
     expect(await covers({ url: "/orders/1" }, { url: "/orders/x/../../admin" })).toBe(false);
     expect(await covers({ url: "/orders/1" }, { url: "/orders/1", headers: { "x-http-method-override": "DELETE" } })).toBe(false);
+    expect(await covers({ url: "http://x.example:8081/a" }, { url: "http://x.example:8082/a" })).toBe(false);
+    expect(await covers({ url: "http://x.example/a" }, { url: "https://x.example/a" })).toBe(false);
     const gql = (query: string) => ({ url: "/graphql", body: JSON.stringify({ query }) });
     expect(await covers(gql("mutation { addTea }"), gql("mutation { addTea dropAll }"))).toBe(false);
   });
