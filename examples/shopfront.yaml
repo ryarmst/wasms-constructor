@@ -24,6 +24,9 @@ rules:
 
 limits: { perMinute: 120, total: 5000, writes: 300, codes: 5 }
 
+# For an agent in the container: its model provider. Everything else is out of its reach.
+# agent: { hosts: [api.anthropic.com] }
+
 # Secrets are named here and kept in secrets.yaml beside this file (chmod 600, not in git):
 #   shop/alice: { username: alice@example.com, password: "..." }
 #   shop/carol: { username: carol@example.com, password: "...", totp: "BASE32SEED" }

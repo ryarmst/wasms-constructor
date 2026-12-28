@@ -9,7 +9,7 @@ import type { Constructor } from "./constructor.js";
 import { act, isAction, snapshot, type OperatorOptions } from "./operator.js";
 import { createServer } from "./server.js";
 
-const LOCAL = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/;
+export const LOCAL = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/;
 /** The page itself holds nothing secret. What it shows comes from the interface, with the token. */
 const PAGE: Record<string, [file: string, type: string]> = { "/": ["index.html", "text/html"], "/page.js": ["page.js", "text/javascript"], "/page.css": ["page.css", "text/css"] };
 const GUARD = {
@@ -22,7 +22,10 @@ const GUARD = {
 };
 const MAX_BEHIND = 5_000_000;
 
-function holds(request: IncomingMessage, token: string): boolean {
+/** The agent's tools over HTTP. */
+export const mcpOf = (c: Constructor) => toNodeHandler(createMcpHandler(() => createServer(c)));
+
+export function holds(request: IncomingMessage, token: string): boolean {
   const given = Buffer.from(request.headers.authorization ?? "");
   const wanted = Buffer.from(`Bearer ${token}`);
   return given.length === wanted.length && timingSafeEqual(given, wanted);
@@ -42,7 +45,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
  * an Origin is refused, unless it comes from the page served here.
  */
 export async function listen(c: Constructor, port: number, options: OperatorOptions = {}): Promise<{ port: number; close: () => Promise<void> }> {
-  const mcp = toNodeHandler(createMcpHandler(() => createServer(c)));
+  const mcp = mcpOf(c);
 
   /** One JSON object per line: the state whenever something changed, and each line of the log. */
   const watchers = new Set<{ log: (entry: unknown) => void; state: () => void }>();

@@ -2,7 +2,7 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check, the handling of secrets, the operator interface and the lending of sessions of C3. **Use it on local test applications only:** the container setup is still missing.
+The [design](docs/design.md) explains why it is built this way. Phases C1, C2 and C3 are built, except computed sign-in. **It works on local test applications only:** `up` still refuses targets with public addresses.
 
 ## Run it
 
@@ -113,6 +113,58 @@ Returning without `session` works only if `checkUrl` shows that the old session 
 
 The scan's own requests do not pass through this proxy. The rules, the limits and **Pause** do not reach them, so the scan needs a scope check of its own.
 
+## Keep the agent inside
+
+The rules cover what goes through the constructor. An agent with a shell could go around them with `curl`, or read the operator token from the run folder. The container prevents that. It has no network. From inside, the agent reaches three things, through sockets that `up` opens:
+
+- the constructor's tools
+- a WASMS store, read-only, if you name one with `--wasms`
+- the hosts of the model provider that you list
+
+You need Docker on Linux. Build the image once. It contains Claude Code:
+
+```bash
+docker build -t wasms-constructor-agent container
+```
+
+Name the model provider in `engagement.yaml`:
+
+```yaml
+agent:
+  hosts: [api.anthropic.com]
+  # localHosts: ["localhost:8443"] # a model or gateway on this machine or in a private network
+```
+
+Both lists take names, not addresses, and both need TLS. A local model server that speaks plain HTTP, as Ollama and vLLM do by default, needs a proxy with TLS in front of it.
+
+Start the constructor, and then the agent in a second terminal:
+
+```bash
+node dist/cli.js up engagement.yaml --wasms ./store
+```
+
+```bash
+node dist/cli.js agent engagement.yaml --env ANTHROPIC_API_KEY
+```
+
+| Option of `agent` | Does |
+| --- | --- |
+| `--env <NAME>` | Passes on a variable from your environment, such as the key of the model provider. Can be repeated. |
+| `--work <folder>` | Gives the agent a folder of yours to read and change, as `/work`. It is refused if it holds or lies in something that must stay out of the agent's hands: the engagement, the secrets, the run, the store, the model given with `--model`, the `wasms` command or the constructor itself. Without `--work`, `/work` is empty, holds up to 1 GB and is lost at the end. |
+| `--image <name>` | Uses another image. Base it on the stage `fence` of `container/Dockerfile`. |
+| `-- <command>` | Starts something else than Claude Code. The file `/run/constructor/mcp.json` tells a harness how to connect. |
+
+`--wasms` runs the `wasms` command outside the container. `WASMS_CLI` names another path for it.
+
+The container gets at most 4 GB of memory.
+
+What the container does not prevent:
+
+- What the agent sees goes to the model provider. A provider with tools of its own that fetch web pages is also a way to public addresses. Turn those tools off in your account if it lets you.
+- With `--work`, the agent can change programs and settings in that folder. Look at them before you run them outside.
+- It shares the kernel with your machine, as every container does.
+- The agent cannot open files of the run folder. Import captures with `wasms import har` outside.
+
 ## Options
 
 | Option | Does |
@@ -121,6 +173,7 @@ The scan's own requests do not pass through this proxy. The rules, the limits an
 | `--run-dir <folder>` | Uses another run folder than `runs/<name>` |
 | `--json` | Prints one line of JSON when ready (port, run folder, token file, hash of the scope), and everything else to standard error |
 | `--show-browser` | Shows the browser windows |
+| `--wasms <store>` | Lets an agent in the [container](#keep-the-agent-inside) read this WASMS store |
 | `--model <folder>` | Also refuses what this WASMS application folder leaves out. `--engagement <name>` chooses one if it has several. |
 | `WASMS_CONSTRUCTOR_CHROMIUM` | Path of a Chromium to use instead of Playwright's |
 
@@ -179,6 +232,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
 | `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, keys (shortened), other hosts, and places that were not worked out |
 | `log.jsonl` | Tool calls, requests, refusals, approvals, changes by the operator, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
+| `agent/` | Sockets and the agent's token, for the container |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
 
 HAR files contain the test passwords and codes that were sent. Use accounts made for testing.
@@ -190,7 +244,8 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 - A person cannot sign in with a passkey or from another machine. Computed sign-in is not built.
 - `analyze` reads scripts without running them. It misses addresses that come from configuration or an answer, and lists the places it gave up on. It does not follow what a data-fetching library later passes to a request, so some bodies are missing.
 - Very large front ends take long: about 30 seconds and 2.5 GB of memory for 28 MB of scripts. Reading stops after 60 seconds and says that the results are incomplete. Single scripts over 12 MB are left out.
-- A harness with a shell can go around the proxy and read the run folder. The rules hold for what this tool sends, not for what the harness sends.
+- A harness with a shell that runs outside the [container](#keep-the-agent-inside) can go around the proxy and read the run folder.
+- The container was tested with Docker on Linux only.
 - `wasms import har` guesses the State of an entry from its cookies. The context file has the right one.
 - Script positions are missing for requests from workers and for the first requests of a new window.
 
@@ -200,6 +255,6 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
 
 Without a display, `test/window.test.ts` opens its windows hidden. To test it with real ones there, run it through `xvfb-run`.

@@ -209,9 +209,32 @@ The proxy governs what the constructor sends. It cannot govern a harness that al
 | Target | Requirement |
 | --- | --- |
 | Local test applications | A normal harness is acceptable. |
-| Anything else | The agent has no shell and no web tools, only the two MCP servers. Alternatively it runs in a container whose only routes lead to the two MCP endpoints and its model provider. It has no route to the proxy ports. |
+| Anything else | The agent has no shell and no web tools, only the two MCP servers. Alternatively it runs in [the container](#the-container), whose only routes lead to the two MCP servers and its model provider. |
 
 In both cases the configuration is read once, at startup, from outside the agent's working folder or from standard input.
+
+#### The container
+
+The container has no network at all (`--network none`), so there is nothing that a firewall rule would have to block. The constructor runs outside, where it has its browser and the person's display. The two meet in one folder of the run, `agent/`, which is mounted read-only:
+
+| File | Leads to |
+| --- | --- |
+| `constructor.sock` | `/mcp`, with the agent token, and tunnels to the hosts under `agent` in the engagement. Every other address is refused, also with the operator token. |
+| `wasms.sock` | `wasms mcp` on one store. The constructor starts it outside for each connection, so the agent gets its answers and not its files. |
+| `mcp.json` | The configuration of both servers for a harness, with the agent token |
+
+A small program starts first in the container. It refuses to go on if there is a network or if the constructor does not answer as expected. Then it opens port 4747 on the container's own loopback, passes everything into `constructor.sock`, and starts the harness with that port as its proxy.
+
+| Way around | Closed by |
+| --- | --- |
+| A host of the model provider that is the application | The engagement is refused when a host under `agent` is a target or a sign-in host |
+| A provider's name that points to this machine | `hosts` need a public address, `localHosts` a local one |
+| Another site behind the provider's CDN | The TLS greeting has to name the same host, once and in the open. So a local model needs TLS too. A different `Host` header inside the connection cannot be seen, and is left to the CDN. |
+| The engagement, the secrets, the tokens, the store or a program that runs outside, in the agent's work folder | `up` lists them in `keep-out.json`, which the container does not see. `agent` refuses a folder that contains one of them, lies in one, or contains a link on the way to one. |
+| The memory of the host | The container gets 4 GB, and its folders in memory 2 GB of that |
+| An image of the same name in a registry | Docker is told never to fetch one |
+
+Three things stay open. The provider sees what the agent sees, and its own tools for fetching pages reach public addresses. The container shares the kernel of its host. And `wasms mcp` only reads today, so captures are imported outside until WASMS can write through it (L2).
 
 ## Scope and rules
 
@@ -678,7 +701,7 @@ Steps 1 and 2 come first because the later ones build on the configuration. The 
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-**C3 on 2026-12-28:** steps 1 to 5 are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts`, `test/loans.test.ts` and `test/window.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. The person's window was tested with a small stand-in for an identity provider, on a virtual display, and not with a real one. Step 6 is not started, and neither is the provider that the Orchestrator will use.
+**C3 on 2026-12-28:** all six steps are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts`, `test/loans.test.ts`, `test/window.test.ts` and `test/container.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. The person's window was tested with a small stand-in for an identity provider, on a virtual display, and not with a real one. The container was tested with Docker on Linux, and with Claude Code in it against a stand-in for the model's API. The provider that the Orchestrator will use is not started. Targets with public addresses are still refused. Allowing them is a decision of its own.
 
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 

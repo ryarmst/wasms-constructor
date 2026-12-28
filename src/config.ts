@@ -103,6 +103,22 @@ const Scope = z.strictObject({
   until: z.iso.datetime({ offset: true, error: "use a date and time with a zone, such as 2027-01-15T18:00:00Z" }).optional(),
 }).transform((s) => ({ ...s, signIn: [...new Set([...s.signIn, ...s.localSignIn])] }));
 
+/** A host with a port, 443 unless it names one. */
+const hostPort = z
+  .string()
+  .regex(/^[a-z0-9.-]+(:\d{1,5})?$/, "use a lower-case host name, with a port if it is not 443")
+  .transform((s) => ({ host: s.split(":")[0]!, port: Number(s.split(":")[1] ?? 443) }))
+  .refine((h) => h.port >= 1 && h.port <= 65535, "no such port")
+  .refine((h) => !/^[\d.]+$/.test(h.host), "use a name, such as localhost for this machine: a TLS connection does not name an address");
+
+/** What an agent in the container reaches besides the MCP servers. Without this the constructor opens nothing for one. */
+const Agent = z.strictObject({
+  /** The model provider. Only TLS connections, and only to public addresses. */
+  hosts: z.array(hostPort).default([]),
+  /** The same for a model or gateway on this machine or in a private network. */
+  localHosts: z.array(hostPort).default([]),
+});
+
 const Config = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),
   scope: Scope,
@@ -120,7 +136,18 @@ const Config = z.strictObject({
       codes: z.number().int().nonnegative().default(5),
     })
     .prefault({}),
+  agent: Agent.optional(),
   states: z.array(State).min(1).refine((s) => new Set(s.map((x) => x.name.toLowerCase())).size === s.length, "State names must differ"),
+}).superRefine((c, ctx) => {
+  // A tunnel to the application would be the way around the rules that the container is there to close.
+  const bare = (h: string) => h.replace(/\.$/, "");
+  const loopback = (h: string) => /^(localhost|.*\.localhost|127\..*|0\.0\.0\.0|\[::1?\]|\[::ffff:7f.*\])$/.test(h);
+  const targets = c.scope.targets.map((t) => new URL(t.origin)).map((u) => ({ host: bare(u.hostname), port: Number(u.port || (u.protocol === "https:" ? 443 : 80)) }));
+  for (const { host: written, port } of [...(c.agent?.hosts ?? []), ...(c.agent?.localHosts ?? [])]) {
+    const host = bare(written);
+    const same = targets.some((t) => (loopback(host) ? loopback(t.host) && t.port === port : t.host === host));
+    if (same || c.scope.signIn.some((h) => bare(h) === host)) ctx.addIssue({ code: "custom", path: ["agent"], message: `${host} belongs to the application, and the agent must not reach that past the rules` });
+  }
 });
 
 export type Config = z.output<typeof Config>;
