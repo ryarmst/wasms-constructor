@@ -2,7 +2,7 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check, the handling of secrets and the operator interface of C3. **Use it on local test applications only:** the container setup is still missing.
+The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check, the handling of secrets, the operator interface and the lending of sessions of C3. **Use it on local test applications only:** the container setup is still missing.
 
 ## Run it
 
@@ -54,6 +54,37 @@ node dist/cli.js answer engagement.yaml <id>
 ```
 
 `approve` allows once, unless it gets `--for-run`, `--always` or `--refuse`.
+
+## Lend a session to a scan
+
+A scan engine that cannot sign in by itself can borrow the session of a State with form sign-in. One party uses a session at a time: while it is lent, the State's pages are stopped, its proxy lets nothing out, and the agent is told to work with another State.
+
+```yaml
+states:
+  - name: Alice
+    signIn: form
+    secret: alice
+    checkUrl: /api/me # answers with 2xx only when signed in
+    lend: { headers: [X-CSRF-Token], localStorage: [token], sessionStorage: [] }
+```
+
+Cookies of target hosts and the `Authorization` header are always lent. Everything else has to be named under `lend`. A cookie that a sign-in host gets as well is left out and listed in `leftOut`, unless `lend: { cookies: [...] }` names it.
+
+| Request, with the operator token | Does |
+| --- | --- |
+| `POST /loans` `{state, minutes, for}` | Borrows. Signs the State in first when it has no session, or when `checkUrl` says that it is not good any more. |
+| `POST /loans/renew` `{id, minutes}` | Signs in again and answers with the new session |
+| `POST /loans/extend` `{id, minutes}` | Moves the end of the loan |
+| `POST /loans/return` `{id, session}` | Gives the State back, with the scan's current values in the form they were lent in |
+| `GET /loans/<id>` | The loan, with the session while its status is `lent` |
+
+A loan lasts 15 minutes unless `minutes` says otherwise (at most 240), and never beyond `until` of the scope. When a person has to give a code, the answer has the status `waiting` and no session. Ask again with `GET`.
+
+`expires` of a cookie is in seconds since 1970, or -1 for a cookie that ends with the browser. While the run is paused, a session can be returned with its values, and is then not checked.
+
+Returning without `session` works only if `checkUrl` shows that the old session is still good. Otherwise the State has to sign in again. The same happens when a loan runs out, when a person takes the State back on the page, and when the constructor stops.
+
+The scan's own requests do not pass through this proxy. The rules, the limits and **Pause** do not reach them, so the scan needs a scope check of its own.
 
 ## Options
 
@@ -128,7 +159,7 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 ## Limits of this version
 
 - An approval in the browser that comes after the 8 seconds does not repeat the click. The agent has to repeat the step.
-- A person cannot take over a State or lend its session yet, and a browser or Burp extension has no token of its own.
+- A person cannot take over a State yet, and a browser or Burp extension has no token of its own.
 - `signIn: person` (SSO, passkeys) and computed sign-in are not built.
 - `analyze` reads scripts without running them. It misses addresses that come from configuration or an answer, and lists the places it gave up on. It does not follow what a data-fetching library later passes to a request, so some bodies are missing.
 - Very large front ends take long: about 30 seconds and 2.5 GB of memory for 28 MB of scripts. Reading stops after 60 seconds and says that the results are incomplete. Single scripts over 12 MB are left out.
@@ -142,4 +173,4 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.

@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first three steps of **C3**, scope, secrets and the operator interface; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
+Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first four steps of **C3**, scope, secrets, the operator interface and lending; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
 
 ## Purpose
 
@@ -168,11 +168,13 @@ Built so far, all with the operator token:
 | `POST /hosts` | Allows or refuses an asset host that pages asked for |
 | `POST /rules`, `POST /scope` | Replaces the rules, or narrows the scope, for this run. New rules come with the `rulesVersion` they were made from, so a change made meanwhile is not lost. |
 | `POST /sign-in` | Signs a State in |
+| `POST /loans`, `/loans/renew`, `/loans/extend`, `/loans/return` | [Lends a session](#lending-a-session) and takes it back |
+| `GET /loans/<id>` | A loan, and the session while it is lent |
 | `POST /run` | `pause`, `resume`, `stop` |
 
 Each `POST` answers with the state after it, or with status 409 and the reason.
 
-Taking over and handing back, importing and lending a session come with steps 4 and 5. Leads, files and the helper token come with the first extension (C4).
+Taking over and handing back come with step 5. Importing a session belongs to no step yet. Leads, files and the helper token come with the first extension (C4).
 
 There are three tokens:
 
@@ -494,23 +496,25 @@ A State names its secret by a handle such as `shop/alice`, the form WASMS uses f
 | Chosen values from `localStorage` and `sessionStorage` | The page, by the names in `lend` |
 | The browser's `User-Agent`, and when the session was signed in and last checked | The constructor |
 
-Cookies of identity providers are never lent. They would open the person's other applications too.
+Cookies of identity providers are never lent. They would open the person's other applications too. A cookie for a parent domain that a target and a sign-in host share cannot be told apart from one, so it is left out and named in the answer, unless the State lists it under `lend`.
 
 **One party uses a session at a time.** An application that replaces its cookie or refresh token on use would otherwise end one party's session whenever the other sent a request. The steps are:
 
 1. The Orchestrator asks to borrow Bob. If a person or a sign-in has the State, the answer is `busy`.
-2. The constructor lets the agent's running call finish, moves the State's pages to a blank page so that their scripts stop using the session, and makes the engine the owner. It returns the session with an id for the loan.
+2. The constructor makes the engine the owner and lets the agent's running call finish. It holds back new requests of the State's pages, waits for the running ones, and moves the pages to a blank page. The order matters: an answer lost on the way can hold the next value of a session that changes with each one. If the State has a `checkUrl`, the session is checked. A State without a good session signs in now. The answer holds the session and an id for the loan. From then on the proxy lets nothing of this State out, not even from a worker.
 3. The Orchestrator fills the engine's session slot. The engine's traffic does not pass through this proxy. It has its own scope check, generated from the same engagement.
 4. When the engine reports `slot_auth_expired`, the Orchestrator asks for a renewal. The constructor signs in again and returns the new session under the same loan. A State that needs a person raises a person request, and only that slot waits. Limits on codes still apply.
-5. The Orchestrator returns the State with the engine's current cookies and headers. The constructor accepts values for target hosts only, checks the session, and gives the State back to the agent. If no values come back or the check fails, the State has to sign in again.
+5. The Orchestrator returns the State with the engine's current cookies and headers. The constructor accepts values for target hosts only, checks the session, and gives the State back to the agent. If no values come back, the session as it was lent is tried. If the check fails, or there is neither a check nor values, the State has to sign in again.
 
-A loan runs out unless the Orchestrator renews it, so a crash does not hold the State. Each loan, renewal and return is logged without values.
+A loan runs out unless the Orchestrator renews it, so a crash does not hold the State. The engine may still be using a session whose loan ran out, so the State gives that session up and signs in again. The saved session is deleted while it is lent, for the same reason. Each loan, renewal and return is logged without values.
 
 Where the client provides enough accounts, a State used only for scans is simpler. The agent never works as that State, and nothing has to be handed back and forth. Lending from a State the agent uses is for accounts that cannot be duplicated.
 
 **Before a real session is lent,** two open faults in the engine need fixing. With redirects turned on it follows them out of a job's scope ([#2](https://github.com/ryarmst/The-Orchestrator/issues/2)), and it keeps session values in plain text after a job ends ([#9](https://github.com/ryarmst/The-Orchestrator/issues/9)).
 
-Two limits remain. A session tied to a device or to the browser's TLS connection fails outside the browser, and the check after borrowing shows it. Whether the engine can report its current cookies has not been checked, and without that, a rotating session costs one new sign-in per loan.
+Two limits remain. A session tied to a device or to the browser's TLS connection fails outside the browser, and the check after borrowing shows it. The engine cannot report its current cookies yet ([#18](https://github.com/ryarmst/The-Orchestrator/issues/18)), and until it can, a rotating session costs one new sign-in per loan.
+
+Pausing the run does not reach the engine, since its traffic does not pass through this proxy. A session can be returned with its values during a pause, and is then not checked. Without values it has to wait, because the check is a request. The page says so while a session is lent.
 
 Form sign-in with codes is built, so lending those sessions does not wait for the person's own window. SSO and CAPTCHA do.
 
@@ -656,11 +660,11 @@ Two rows are in no plan: State, sender and discovery method on import, and scrip
 | 5. The person's window | SSO, push approval and CAPTCHA, and lending those sessions | A person signs in through a test identity provider, and its cookies are not lent. |
 | 6. Container | The setup that closes other routes for the agent | From inside, a direct request to the application, a proxy port and the operator interface all fail. |
 
-Steps 1 and 2 come first because the later ones build on the configuration. If most target applications use SSO, step 5 moves ahead of step 4. The exit test of #18, a real scan that survives an expired browser session, needs the Orchestrator and the engine and is run there.
+Steps 1 and 2 come first because the later ones build on the configuration. The exit test of #18, a real scan that survives an expired browser session, needs the Orchestrator and the engine and is run there.
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-**C3 on 2026-12-28:** steps 1 to 3 are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts` and `test/operator.test.ts` are their tests. The other three steps are not started, and neither is the provider that the Orchestrator will use.
+**C3 on 2026-12-28:** steps 1 to 4 are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts` and `test/loans.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. Steps 5 and 6 are not started, and neither is the provider that the Orchestrator will use.
 
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 
@@ -692,7 +696,7 @@ The count of plain requests comes from a text search, so it leaves out what only
 
 ## Decisions needed
 
-1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.*
+1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.* [#18](https://github.com/ryarmst/The-Orchestrator/issues/18) records an answer (2026-12-28): many do, the person signs in at the display of the machine that runs the constructor, and passkeys are left out for now. Lending was built before the window all the same, and the window is next.
 2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
 3. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
 4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm now.* Computed sign-in waits for them, and the Orchestrator needs them too if it is written in TypeScript. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.

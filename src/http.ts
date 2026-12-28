@@ -95,6 +95,8 @@ export async function listen(c: Constructor, port: number, options: OperatorOpti
       if (path === "/state") return json(response, 200, snapshot(c));
       if (path === "/requests") return json(response, 200, c.people.open);
       if (path === "/events") return watch(request, response);
+      const loan = /^\/loans\/(\w+)$/.exec(path)?.[1];
+      if (loan) return json(response, 200, c.loans.get(loan));
       const picture = /^\/pictures\/(\w+)$/.exec(path)?.[1];
       const shown = picture && c.people.all.find((r) => r.id === picture)?.picture;
       if (shown) return void response.writeHead(200, { "content-type": "image/png", ...GUARD }).end(readFileSync(shown));

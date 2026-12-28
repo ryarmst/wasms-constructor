@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { StateConfig } from "./config.js";
 import type { StateSecrets } from "./secrets.js";
 
-export type Owner = "agent" | "sign-in" | "person";
+export type Owner = "agent" | "sign-in" | "person" | "engine";
 
 /** The id of the tool call that is running, which joins the lines of the log. */
 export const currentCall = new AsyncLocalStorage<string>();
@@ -15,6 +15,12 @@ export class StateSession {
   session: "none" | "signed in" | "waiting" | "failed" = "none";
   detail = "";
   signedInAt?: number;
+  /** When checkUrl last answered as it does for a signed-in user. */
+  checkedAt?: number;
+  /** The scan engine has the session. Nothing of this State goes out meanwhile, not even from a worker. */
+  lent = false;
+  /** While its pages are being stopped, their requests wait for the end of that, so that no page sees a refusal and signs out. */
+  pagesGone: Promise<void> | undefined;
   codesUsed = 0;
   /** The tool that is running, recorded as how its requests were found. */
   how = "page";
@@ -25,6 +31,8 @@ export class StateSession {
   signInValues: string[] = [];
   /** The latest Authorization header the browser sent, by origin. */
   readonly tokens = new Map<string, string>();
+  /** The latest values of the headers named under `lend`, by origin. */
+  readonly otherHeaders = new Map<string, Map<string, string>>();
   private header: Promise<string> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -84,12 +92,24 @@ export class StateSession {
     await this.queue;
   }
 
-  release() {
-    this.owner = "agent";
+  /** Hands a State that is taken already to someone else. */
+  pass(owner: Owner) {
+    this.owner = owner;
     this.signInValues = [];
   }
 
+  release() {
+    this.pass("agent");
+  }
+
+  get busy(): string {
+    const why = { agent: "", "sign-in": "it is signing in", person: "a person has it", engine: "a scan has borrowed its session" }[this.owner];
+    return `${this.name} is busy: ${why}. Work with another State, or use wait.`;
+  }
+
   private refuseIfTaken() {
-    if (this.owner !== "agent") throw new BusyError(`${this.name} is busy: ${this.owner === "sign-in" ? "it is signing in" : "a person has it"}. Work with another State, or use wait.`);
+    if (this.owner !== "agent") throw new BusyError(this.busy);
   }
 }
+
+export const LENT = "the session of this State is lent to a scan";

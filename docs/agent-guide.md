@@ -12,7 +12,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 
 ## Steps
 
-1. **Look.** Call `status`. Sign in each State that has a sign-in. When a sign-in waits for a person, go on with the other States.
+1. **Look.** Call `status`. Sign in each State that has a sign-in. When a sign-in waits for a person, or a scan has borrowed a session, go on with the other States.
 2. **Crawl.** Call `crawl` for every State until nothing is waiting. It opens pages and changes nothing.
 3. **Save and map.** Call `save_capture`. Import each HAR file with the `wasms` tools and fix what its checks report. The context file beside the HAR has the right State of each entry.
 4. **Analyze.** Call `analyze`. It reads scripts and answers, fetches scripts that were named but not loaded, and adds leads. Read the places it could not work out: often one unknown base address explains many of them.

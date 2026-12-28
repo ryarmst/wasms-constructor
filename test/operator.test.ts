@@ -263,6 +263,17 @@ describe("on the page", () => {
     await until(() => c.policy.rules.at(-1)!.then === "allow");
   });
 
+  it("shows a loan, and takes the State back", async () => {
+    await c.loans.borrow({ state: "Alice", minutes: 5, for: "scan 7" });
+    const row = page.locator("#states tr", { hasText: "Alice" });
+    await row.getByText(/a scan \(scan 7\) until/).waitFor();
+    expect(await row.getByRole("button", { name: "Sign in" }).isDisabled()).toBe(true);
+    await row.getByRole("button", { name: "Take back" }).click();
+    await until(() => c.sessions.find((s) => s.name === "Alice")!.owner === "agent");
+    expect(c.loans.open).toEqual([]);
+    await row.getByRole("button", { name: "Take back" }).waitFor({ state: "hidden" });
+  });
+
   it("fits a narrow window, without errors", async () => {
     const wrong: string[] = [];
     page.on("console", (m) => void (m.type() === "error" && wrong.push(m.text())));

@@ -47,6 +47,18 @@ const State = z
     refreshRequests: regex.default("/(refresh|refresh[-_]?token|token/refresh|oauth/token|renew)(/|$)"),
     /** static: the header the secret's value is sent in. */
     header: z.string().default("Authorization"),
+    /** An address that answers with 2xx only to a signed-in user. Tells whether a session is still good. */
+    checkUrl: z.string().optional(),
+    /** What a scan gets with the session, by name, besides cookies and the Authorization header. */
+    lend: z
+      .strictObject({
+        headers: z.array(z.string().regex(/^[a-z0-9-]+$/i, "use a header name").refine((h) => !/^(cookie|host|content-.*|transfer-encoding|connection)$/i.test(h), "this header does not belong to a session").transform((h) => h.toLowerCase())).default([]),
+        localStorage: z.array(z.string()).default([]),
+        sessionStorage: z.array(z.string()).default([]),
+        /** Cookies to lend although a sign-in host gets them too. */
+        cookies: z.array(z.string()).default([]),
+      })
+      .default({ headers: [], localStorage: [], sessionStorage: [], cookies: [] }),
   })
   .refine((s) => !(s.signIn === "form" || s.signIn === "static") || s.secret, "form and static sign-in need a secret")
   .refine((s) => !s.code || s.signIn === "form", "code is for form sign-in");

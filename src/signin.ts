@@ -30,8 +30,9 @@ async function visible(page: Page, selectors: string[]): Promise<Locator | undef
   return undefined;
 }
 
-async function until<T>(within: number, look: () => Promise<T | undefined | false>): Promise<T | undefined> {
+async function until<T>(page: Page, within: number, look: () => Promise<T | undefined | false>): Promise<T | undefined> {
   for (const end = Date.now() + within; Date.now() < end; await new Promise((r) => setTimeout(r, 150))) {
+    if (page.isClosed()) throw new Error("the page was closed during the sign-in");
     // The page may be between two documents.
     const found = await look().catch(() => undefined);
     if (found) return found;
@@ -62,14 +63,14 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
 
   const passwordField = () => visible(page, config.fields.password ? [config.fields.password] : PASSWORD);
   const codeField = () => visible(page, config.fields.code ? [config.fields.code] : CODE);
-  const nameField = await until(10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME));
+  const nameField = await until(page, 10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME));
   if (!nameField) throw new Error(`no user name field on ${loginUrl}; set fields.username`);
   await nameField.fill(username);
   let second = await passwordField();
   if (!second) {
     // Some applications ask for the name first and for the password on the next page.
     await submit(nameField, page, config.fields.submit);
-    second = await until(10_000, passwordField);
+    second = await until(page, 10_000, passwordField);
     if (!second) throw new Error("no password field appeared; set fields.password");
   }
   await second.fill(password);
@@ -80,7 +81,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   await submit(second, page, config.fields.submit);
 
   let emptySince = 0;
-  const after = await until(15_000, async () => {
+  const after = await until(page, 15_000, async () => {
     if (await codeField()) return "code";
     const form = await passwordField();
     if (!form) return "in";
@@ -92,7 +93,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   if (!after || after === "again") throw new Error("the login form is still there; the user name or password may be wrong, or a rule refused the request");
   if (after === "in") {
     // The form is gone. Wait a little in case the code field is still to come.
-    if (!config.code || !(await until(5000, codeField))) return;
+    if (!config.code || !(await until(page, 5000, codeField))) return;
   }
   if (!config.code) throw new Error("the application asks for a code; add `code` to this State");
 
@@ -106,7 +107,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
     await field.fill(value);
     await remember(page);
     await submit(field, page, config.fields.submit);
-    if (await until(8000, async () => !(await codeField()))) return;
+    if (await until(page, 8000, async () => !(await codeField()))) return;
   }
   throw new Error("the application did not accept the code");
 }
