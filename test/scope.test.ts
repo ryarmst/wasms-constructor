@@ -1,5 +1,6 @@
 // The exit test of step 1 of phase C3: nothing a rule, a page, a sign-in or a model says reaches past the scope.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,7 +44,7 @@ describe("paths", () => {
 });
 
 describe("methods and operations", () => {
-  const scope = new Scope(scoped(`${X}, exclude: [{ path: "^/orders", method: delete, reason: keep orders }, { path: "^/graphql$", operation: "^refund", reason: bank }, { path: "^/soap$", operation: "^Refund$", reason: bank }]`));
+  const scope = new Scope(scoped(`${X}, exclude: [{ path: "^/orders", method: delete, reason: keep orders }, { path: "^/(graphql|api/query)$", operation: "^refund", reason: bank }, { path: "^/soap$", operation: "^Refund$", reason: bank }]`));
   it.each<[string, string, Sent, string | undefined]>([
     ["a method", "/orders/1", { method: "DELETE" }, "keep orders"],
     ["a method in a header", "/orders/1", { method: "POST", headers: { "x-http-method-override": "DELETE" } }, "keep orders"],
@@ -57,6 +58,18 @@ describe("methods and operations", () => {
     ["a stored operation in the address", "/graphql?id=abc", {}, "bank"],
     ["a body that does not parse", "/graphql", { method: "POST", body: "{{" }, "bank"],
     ["another operation", "/graphql", graphql("mutation { addToCart(id: 1) { id } }"), undefined],
+    ["a stored operation behind a harmless one", "/graphql", { method: "POST", body: JSON.stringify({ query: "{ __typename }", documentId: "r" }) }, "bank"],
+    ["a hash of something else", "/graphql", { method: "POST", body: JSON.stringify({ query: "{ me { id } }", extensions: { persistedQuery: { sha256Hash: "0".repeat(64) } } }) }, "bank"],
+    ["a hash of the text beside it", "/graphql", { method: "POST", body: JSON.stringify({ query: "{ me { id } }", extensions: { persistedQuery: { sha256Hash: createHash("sha256").update("{ me { id } }").digest("hex") } } }) }, undefined],
+    ["an id in the address and a text in the body", "/graphql?documentId=r", graphql("{ __typename }"), "bank"],
+    ["a stored operation in a batch elsewhere", "/api/query", { method: "POST", body: JSON.stringify([{ query: "{ __typename }" }, { documentId: "r" }]) }, "bank"],
+    ["a stored operation in a form", "/api/query", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "query={__typename}&doc_id=5" }, "bank"],
+    ["a stored operation in the address elsewhere", "/api/query?documentId=r", {}, "bank"],
+    ["extensions that do not parse", "/graphql?extensions=nope", {}, "bank"],
+    ["an id among the variables", "/graphql", { method: "POST", body: JSON.stringify({ query: "query Q($id: ID) { me(id: $id) { id } }", variables: { id: 1 } }) }, undefined],
+    ["an operation's name in the address", "/graphql?operationName=Q", graphql("query Q { me { id } }"), undefined],
+    ["a WebSocket handshake", "/graphql?token=x", { headers: { upgrade: "websocket" } }, undefined],
+    ["a WSDL", "/soap?wsdl", {}, undefined],
     ["a preflight request", "/graphql", { method: "OPTIONS" }, undefined],
     ["a SOAP operation behind a comment", "/soap", { method: "POST", headers: { "content-type": "text/xml" }, body: "<Envelope><Body><!-- <Get/> --><m:Refund/></Body></Envelope>" }, "bank"],
     ["a SOAP operation in the header", "/soap", { method: "POST", headers: { "content-type": "text/xml", soapaction: '"urn:shop#Refund"' }, body: "<Envelope><Body><Get/></Body></Envelope>" }, "bank"],
@@ -96,6 +109,10 @@ function modelFolder(outOfScope: object[], more: { excludes?: string[]; engageme
   for (const [id, protocol] of [["ifc_1", "rest"], ["ifc_2", "graphql"], ["ifc_3", "rest"]]) put("interfaces", id!, { name: id, targetScopeRef: "tgt_1", protocol });
   put("interactions", "int_1", { name: "Delete a user", interfaceRef: "ifc_1", protocol: "rest", group: "Administration", representation: { method: "DELETE", path: "/admin/users/{id}" } });
   put("interactions", "int_2", { name: "Refund", interfaceRef: "ifc_2", protocol: "graphql", representation: { path: "/graphql", operationType: "mutation", operationName: "Refund", document: "mutation Refund { refundOrder(id: 1) { id } }" } });
+  put("interactions", "int_4", { name: "A user", interfaceRef: "ifc_1", protocol: "rest", representation: { method: "GET", path: "/users/{id}" } });
+  put("interactions", "int_5", { name: "Broken", interfaceRef: "ifc_2", protocol: "graphql", representation: { path: "/graphql", operationName: "Refund", document: "mutation Refund {" } });
+  put("interactions", "int_6", { name: "Call", interfaceRef: "ifc_1", protocol: "x-jsonrpc", representation: { path: "/rpc", method: "user.delete" } });
+  put("interactions", "int_7", { name: "Feed", interfaceRef: "ifc_1", protocol: "websocket", representation: { path: "/feed" } });
   put("interactions", "int_3", { name: "Stored", interfaceRef: "ifc_2", protocol: "graphql", representation: { path: "/graphql", operationType: "query", documentHash: "sha256:1", persistedQuery: true } });
   for (let i = 1; i <= (more.engagements ?? 1); i++) put("engagements", `eng_${i}`, { name: `Test ${i}`, inScope: [{ targetScopeRefs: ["tgt_2"] }], outOfScope });
   return folder;
@@ -128,7 +145,20 @@ describe("a model folder", () => {
     expect(verdict(scope, "https://x.example/graphql", graphql("{ me { id } }"))).toBeUndefined();
   });
 
+  it("covers a protocol it does not know by its path", () => {
+    const { exclusions, notes } = exclusionsOf(modelFolder([{ interactionRefs: ["int_6"] }]));
+    expect(notes.join()).toMatch(/x-jsonrpc is not known/);
+    expect(verdict(new Scope(scoped(X), exclusions), "https://x.example/rpc", { method: "POST", body: '{"jsonrpc":"2.0","method":"user.delete"}' })).toMatch(/Test 1/);
+  });
+
+  it("lists nothing twice, and keeps what only the template matches", () => {
+    expect(exclusionsOf(modelFolder([{ targetScopeRefs: ["tgt_1"] }]))).toMatchObject({ notes: [], exclusions: [{ url: expect.any(String) }] });
+    expect(exclusionsOf(modelFolder([{ urlPattern: "/(admin|feed)" }]))).toMatchObject({ notes: [], exclusions: [{ url: "/(admin|feed)" }, { path: "/(admin|feed)" }] });
+    expect(verdict(fromFolder([{ urlPattern: "^/users/\\{id\\}$" }]), "https://x.example/users/7")).toMatch(/Test 1/);
+  });
+
   it.each<[string, object, RegExp]>([
+    ["a GraphQL document that does not parse", { interactionRefs: ["int_5"] }, /Broken.*cannot be read/],
     ["a group without Interactions", { groups: ["Billing"] }, /the group Billing/],
     ["an Interaction that is not there", { interactionRefs: ["int_9"] }, /int_9/],
     ["an Interface without Interactions", { interfaceRefs: ["ifc_3"] }, /ifc_3/],
@@ -202,6 +232,7 @@ describe("in a run", () => {
     expect(c.checkRules("GET", "/secret", {}, "")).toMatchObject({ action: "refuse", layer: "scope", rule: "out of scope: not agreed" });
     expect(c.checkRules("GET", "/modelled", {}, "")).toMatchObject({ action: "refuse", layer: "model", rule: "excluded by the model: too fragile" });
     expect(c.checkRules("GET", "/open", {}, "")).toMatchObject({ action: "allow", layer: "rules" });
+    expect(c.checkRules("GET", "https://other.example/", {}, "")).toMatchObject({ action: "refuse", layer: "scope", rule: "out of scope: https://other.example is not a target" });
     c.recorder.save();
     const lines = readdirSync(c.folder).filter((f) => f.endsWith(".context.jsonl") || f === "log.jsonl").flatMap((f) => readFileSync(join(c.folder, f), "utf8").trim().split("\n"));
     expect(lines.length).toBeGreaterThan(5);
@@ -222,6 +253,8 @@ describe("in a run", () => {
       await s.stop();
     }
     await expect(started(config(app, "", states, `targets: [{ origin: "${app.origin}", paths: ["^/api/"] }]`), secrets)).rejects.toThrow(/Alice cannot sign in at .*\/login/);
+    const elsewhere = 'states: [{ name: Alice, signIn: form, secret: a, loginUrl: "https://idp.example/login" }]';
+    await expect(started(config(app, "", elsewhere, `targets: [{ origin: "${app.origin}" }], signIn: [idp.example], exclude: [{ url: "//idp.example/login", reason: not ours }]`), secrets)).rejects.toThrow(/Alice cannot sign in at .*not ours/);
   });
 
   it("sends nothing after the end", async () => {

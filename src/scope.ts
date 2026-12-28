@@ -16,7 +16,7 @@ export interface ScopeVerdict {
 
 export interface ScopeSubject {
   url: URL;
-  classified: Pick<Classified, "operations" | "methods" | "kinds">;
+  classified: Pick<Classified, "operations" | "methods" | "kinds" | "handshake">;
 }
 
 export const originOf = (url: URL) => url.origin.replace(/^ws/, "http");
@@ -72,8 +72,9 @@ export class Scope {
     const { all } = pathForms(url.pathname);
     const queries = ["", url.search, decode(url.search)];
     const urls = originForms(url).flatMap((o) => all.flatMap((p) => queries.map((q) => o + p + q)));
-    // A request that does something and names no operation may be any operation.
-    const hidden = classified.kinds.has("opaque") || (!classified.operations.length && !classified.kinds.has("read"));
+    // A request that names no operation may be any operation, unless it is one that cannot carry any.
+    const plain = classified.handshake || classified.methods.every((m) => m === "OPTIONS") || (classified.kinds.has("read") && /^(\?(single)?wsdl)?$/i.test(url.search));
+    const hidden = classified.kinds.has("opaque") || (!classified.operations.length && !plain);
     const any = (patterns: RegExp[], values: string[]) => values.some((v) => patterns.some((re) => re.test(v)));
     for (const { exclusion, url: address, path, operation } of this.compiled) {
       if (address && !any(address, urls)) continue;

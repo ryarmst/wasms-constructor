@@ -2,10 +2,11 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ConfigError } from "../src/config.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ConfigError, parseConfig } from "../src/config.js";
 import { FileSecrets, StateSecrets, type SecretProvider } from "../src/secrets.js";
-import { config, memory, started, testServer, type TestServer } from "./app.js";
+import { StateSession } from "../src/state.js";
+import { config, memory, started, testServer, until, type TestServer } from "./app.js";
 
 const ALICE = { username: "alice", password: "alice pässword&1" };
 const STATES = `states:
@@ -41,6 +42,22 @@ describe("a State's secrets", () => {
   });
 });
 
+describe("a static State's value", () => {
+  it("survives a late failure of an earlier request for it", async () => {
+    const waiting: Array<{ done: (s: { value: string }) => void; fail: (e: Error) => void }> = [];
+    const provider: SecretProvider = { missing: async () => [], get: () => new Promise((done, fail) => waiting.push({ done, fail })) };
+    const { states } = parseConfig('name: t\nscope: { targets: [{ origin: "http://x" }] }\nstates: [{ name: S, signIn: static, secret: k }]');
+    const s = new StateSession(states[0]!, new StateSecrets("S", ["k"], provider, () => {}));
+    const early = s.staticHeader().catch(() => "failed");
+    s.forget();
+    const late = s.staticHeader();
+    waiting[1]!.done({ value: "v" });
+    waiting[0]!.fail(new Error("too late"));
+    expect(await Promise.all([early, late, s.staticHeader()])).toEqual(["failed", "v", "v"]);
+    expect(waiting).toHaveLength(2);
+  });
+});
+
 describe("the file", () => {
   it("names what is missing", async () => {
     expect(await new FileSecrets(file("a: { value: x }")).missing(["a", "b", "constructor"])).toEqual(["b", "constructor"]);
@@ -53,11 +70,12 @@ describe("the file", () => {
     ["a tag", "a:\n  password: !hunter2"],
     ["the same handle twice", "a: { password: x }\na: { password: hunter2 }"],
     ["a missing space", "a: { username: b, password:hunter2 }"],
+    ["a line that lost its indent", "a:\n  username: b\npassword:hunter2:"],
     ["no fields", "a: hunter2"],
     ["only text", "hunter2"],
   ])("does not quote a value at %s", async (_name, text) => {
     const message = await new FileSecrets(file(text)).missing(["a"]).then(() => "it was accepted", (err: Error) => (err instanceof ConfigError ? err.message : `not explained: ${err.message}`));
-    expect(message).toMatch(/secrets\.yaml: (not valid YAML near line \d+|a may hold only|it needs one entry)/);
+    expect(message).toMatch(/secrets\.yaml: (not valid YAML near line \d+|(a|an entry that was not asked for) may hold only|it needs one entry)/);
     expect(message).not.toContain("hunter2");
   });
 });
@@ -117,6 +135,32 @@ describe("in a run", () => {
       expect(app.hits.at(-1)!.headers.authorization).toBe("Bearer new");
     } finally {
       await c.stop();
+    }
+  });
+
+  it("closes its ports when it cannot start", async () => {
+    const ports = () => process.getActiveResourcesInfo().filter((r) => r === "TCPServerWrap").length;
+    const before = ports();
+    vi.stubEnv("WASMS_CONSTRUCTOR_CHROMIUM", "/nowhere/chromium");
+    try {
+      await expect(started(config(app))).rejects.toThrow(/chromium/i);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await until(() => ports() === before);
+  });
+
+  it("does not excuse a page's own writes once the form is sent", async () => {
+    const rules = "rules: [{ name: reads, match: { kind: read }, then: allow }]\nstates: [{ name: Alice, signIn: form, secret: a }]";
+    const shop = await testServer({ "/": [200, "text/html", "<script>fetch('/api/track', { method: 'POST', body: '{\"user\":\"alice\"}' })</script>"] });
+    const c = await started(parseConfig(`name: t\nscope: { targets: [{ origin: "${shop.origin}" }] }\n${rules}`), { a: ALICE });
+    try {
+      expect(await c.signIn("Alice")).toMatchObject({ ok: true });
+      expect(c.policy.refusals.map((r) => new URL(r.url).pathname)).toEqual(["/api/track"]);
+      expect(shop.hits.filter((h) => h.method === "POST").map((h) => h.url)).toEqual(["/login"]);
+    } finally {
+      await c.stop();
+      await shop.close();
     }
   });
 

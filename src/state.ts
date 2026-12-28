@@ -42,15 +42,16 @@ export class StateSession {
   /** static: what its header holds. Fetched for the first request that needs it, and kept until the run stops. */
   staticHeader(): Promise<string> {
     const handle = this.config.secret!;
-    this.header ??= this.secrets.get(handle, "header").then(
-      ({ value }) => {
-        if (!value) throw new Error(`the secret ${handle} has no value`);
-        return value;
-      },
-    );
-    // The next request asks again.
-    this.header.catch(() => (this.header = undefined));
-    return this.header;
+    if (this.header) return this.header;
+    const pending = this.secrets.get(handle, "header").then(({ value }) => {
+      if (!value) throw new Error(`the secret ${handle} has no value`);
+      return value;
+    });
+    // The next request asks again. A failure that comes late leaves a newer answer alone.
+    pending.catch(() => {
+      if (this.header === pending) this.header = undefined;
+    });
+    return (this.header = pending);
   }
 
   forget() {

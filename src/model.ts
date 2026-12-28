@@ -88,7 +88,7 @@ export function exclusionsOf(folder: string, wanted?: string): ModelScope {
     for (const ref of rule.interactionRefs ?? []) known(`the Interaction ${ref}`, interactions.filter((i) => i.id === ref).length);
     for (const i of interactions) {
       const scope = scopes.get(interfaces.get(i.interfaceRef)?.targetScopeRef ?? "");
-      if (!selects(rule, i, scope)) continue;
+      if (!selects(rule, i, scope) || covered(rule, i, scope)) continue;
       const { exclusion, note } = exclude(i, scope, reason);
       result.exclusions.push(exclusion);
       if (note) result.notes.push(`${nameOf(i)}: ${note}`);
@@ -110,6 +110,20 @@ function selects(rule: ScopeRule, i: Interaction, scope: TargetScope | undefined
   return Boolean((url && pattern.test(url)) || (path && pattern.test(path)));
 }
 
+/**
+ * Whether the exclusion of a whole Target Scope or of a pattern already refuses what an Interaction
+ * sends. A pattern that matches only the template, such as `/users/\{id\}`, never matches a request.
+ */
+function covered(rule: ScopeRule, i: Interaction, scope: TargetScope | undefined): boolean {
+  if (scope && rule.targetScopeRefs?.includes(scope.id)) return true;
+  const { path } = i.representation;
+  if (!rule.urlPattern || !path) return false;
+  const pattern = new RegExp(rule.urlPattern);
+  const base = baseOf(scope);
+  const matches = (p: string) => pattern.test(`/${p.replace(/^\/+/, "")}`) || (base !== undefined && pattern.test(`${base}/${p.replace(/^\/+/, "")}`));
+  return matches(path.split("{")[0]!) && matches(path.replace(/\{[^}]*\}/g, "1"));
+}
+
 function exclude(i: Interaction, scope: TargetScope | undefined, reason: string): { exclusion: Exclusion; note?: string } {
   const r = i.representation;
   const base = baseOf(scope);
@@ -119,13 +133,18 @@ function exclude(i: Interaction, scope: TargetScope | undefined, reason: string)
   const names = (list: Array<string | undefined>) => `^(${[...new Set(list.filter((n) => n))].map((n) => escape(n!)).join("|")})$`;
   if (i.protocol === "graphql") {
     // A client can call an operation anything, so the fields it asks for count as well.
-    const { operations } = r.document ? classify({ method: "POST", url: new URL("http://model.invalid/graphql"), headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: r.document })) }) : { operations: [] };
-    if (operations.length || r.operationName) return { exclusion: { ...at, operation: names([r.operationName, ...operations]) } };
+    const { operations, opaque } = r.document ? classify({ method: "POST", url: new URL("http://model.invalid/graphql"), headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: r.document })) }) : { operations: [], opaque: undefined };
+    if (opaque) throw new ConfigError(`the model leaves out ${nameOf(i)}, and its GraphQL document cannot be read: ${opaque}. Correct it, or add the operation to scope.exclude.`);
+    if (operations.length || r.operationName) return { exclusion: { ...at, operation: names([r.operationName, ...operations]) }, ...(operations.length ? {} : { note: "only its name is known, so the same operation under another name is not refused" }) };
     // Known only by its hash: whatever cannot be read is refused there, and nothing else.
     return { exclusion: { ...at, operation: "(?!)" }, note: "it is known only by a hash, so every request there that does not show its operation is refused" };
   }
   if (i.protocol === "soap" && r.operation) return { exclusion: { ...at, operation: names([r.operation, r.soapAction?.split(/[/#:]/).at(-1)]) } };
   if (i.protocol === "websocket") return { exclusion: at, note: "messages are not told apart by name, so the whole WebSocket is refused" };
+  if (i.protocol.startsWith("x-")) {
+    if (!path) throw new ConfigError(`the model leaves out ${nameOf(i)}, whose protocol ${i.protocol} is not known here, and gives no path. Add it to scope.exclude.`);
+    return { exclusion: at, note: `its protocol ${i.protocol} is not known here, so everything at its path is refused` };
+  }
   const exclusion = { ...at, ...(r.method ? { method: r.method } : {}) };
   return r.discriminator !== undefined || r.path?.includes("?") ? { exclusion, note: "it shares its method and path with others, and all of them are refused" } : { exclusion };
 }

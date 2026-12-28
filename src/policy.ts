@@ -54,7 +54,8 @@ export class Policy {
 
   /** For the dialer, which knows only a host and a port. */
   reach(host: string, port: number): Reach {
-    if (this.targets.some((t) => t.host === bare(host) && t.port === port)) return "target";
+    host = bare(host).toLowerCase();
+    if (this.targets.some((t) => t.host === host && t.port === port)) return "target";
     return this.config.scope.signIn.includes(host) || this.config.scope.assets.includes(host) || this.config.scope.unlistedAssets === "allow" ? "external" : "refuse";
   }
 

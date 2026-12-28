@@ -118,8 +118,8 @@ export class Constructor {
     for (const s of this.config.states) {
       if (s.signIn !== "form") continue;
       const url = new URL(s.loginUrl, this.origin);
-      if (this.config.scope.signIn.includes(url.hostname)) continue;
-      const outside = scope.check({ url, classified: classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) }) });
+      const subject = { url, classified: classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) }) };
+      const outside = this.config.scope.signIn.includes(url.hostname) ? scope.excluded(subject) : scope.check(subject);
       if (outside) throw new ConfigError(`${s.name} cannot sign in at ${url.href}: ${outside.why}`);
     }
   }
@@ -137,13 +137,23 @@ export class Constructor {
     const handles = [...new Set(this.config.states.flatMap((s) => s.secret ?? []))];
     const missing = handles.length ? await this.secrets.missing(handles) : [];
     if (missing.length) throw new ConfigError(`no secret named ${missing.join(", ")}`);
+    try {
+      await this.open();
+    } catch (err) {
+      // What is open already would keep its ports.
+      await this.stop();
+      throw err;
+    }
+  }
+
+  private async open() {
     const upstream = await this.dialer.listen();
     const ca = await generateCACertificate({ subject: { commonName: "wasms-constructor" } });
     for (const config of this.config.states) {
       const session = new StateSession(config, new StateSecrets(config.name, config.secret ? [config.secret] : [], this.secrets, (type, data) => this.recorder.log(type, data)));
       const proxy = new StateProxy(session, this.policy, this.recorder, this.dialer, upstream, ca, this.options.maxBody);
-      await proxy.start();
       this.states.set(config.name.toLowerCase(), { session, proxy });
+      await proxy.start();
       if (config.signIn && existsSync(this.sessionFile(session))) {
         session.session = "signed in";
         session.detail = "restored from the last run, not checked";
@@ -384,7 +394,7 @@ export class Constructor {
     // Scripts that are named and were not loaded, such as an administrator's. They can name more.
     const tried = new Set<string>();
     for (let round = 0; round < 2; round++) {
-      const next = result.notLoaded.filter((u) => !tried.has(u) && (this.policy.isTarget(new URL(u)) || this.policy.group(new URL(u), "GET", "script", false) === "asset")).slice(0, FETCH_SCRIPTS - tried.size);
+      const next = result.notLoaded.filter((u) => !tried.has(u) && URL.canParse(u) && (this.policy.isTarget(new URL(u)) || this.policy.group(new URL(u), "GET", "script", false) === "asset")).slice(0, FETCH_SCRIPTS - tried.size);
       if (!next.length) break;
       let found = 0;
       await session.use("analyze", async () => {
@@ -436,7 +446,6 @@ export class Constructor {
 
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {
     const url = new URL(target, this.origin);
-    if (!this.policy.isTarget(url)) return { action: "refuse" as const, rule: `${url.origin} is not a target`, kinds: [] as string[], operations: [] as string[] };
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const classified = classify({ method, url, headers: lower, body: Buffer.from(body) });
     return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: classified.operations };
@@ -463,6 +472,7 @@ export class Constructor {
 
     let raised!: (r: PersonRequest) => void;
     const needsPerson = new Promise<{ done: false; request?: PersonRequest }>((done) => (raised = (request) => done({ done: false, request })));
+    let typed: string[] = [];
     const flow = this.onChannel(config.code?.channel, async () => {
       if (byPerson) {
         const { via, channel } = config.code!;
@@ -482,6 +492,7 @@ export class Constructor {
         browser,
         loginUrl: new URL(config.loginUrl, this.origin).href,
         secret,
+        typed: (values) => (typed = values),
         code: async (page, attempt) => {
           const { request, answer } = this.people.raise({ kind: "code", state: session.name, host: new URL(page.url()).host, question: attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", raisedBy: "constructor" }, duration(config.code!.validFor));
           raised(request);
@@ -489,6 +500,8 @@ export class Constructor {
           return given.ok ? given.value.trim() : undefined;
         },
       });
+      // From here on the page's own requests have to pass the rules again.
+      session.signInValues = [];
       await this.settle(session.name);
       const saved = await browser.context.storageState();
       writeFileSync(this.sessionFile(session), JSON.stringify(saved), { mode: 0o600 });
@@ -501,7 +514,7 @@ export class Constructor {
       (err: Error) => {
         session.session = "failed";
         // Playwright's messages repeat what was typed into a field.
-        session.detail = session.signInValues.reduce((text, v) => (v ? text.replaceAll(v, "***") : text), err.message.split("\n")[0]!);
+        session.detail = typed.reduce((text, v) => (v ? text.replaceAll(v, "***") : text), err.message.split("\n")[0]!);
       },
     ).then(() => {
       session.release();

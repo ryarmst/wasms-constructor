@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
 import { classify } from "./classify.js";
 import { bare, outsideOf, type Policy } from "./policy.js";
-import { reason } from "./rules.js";
+import { pathForms, reason } from "./rules.js";
 import { isScript, type Recorder } from "./recorder.js";
 import { Gate } from "./gate.js";
 import { WebSocketRelay } from "./relay.js";
@@ -86,6 +86,7 @@ export class StateProxy {
       // An event stream that a page closes ends this way, and still shows that the route exists.
       const response = this.started.get(r.id);
       this.started.delete(r.id);
+      this.scripts.delete(r.id);
       if (response) this.recorder.end(r.id, { ...response, ended: Date.now(), omitted: "the connection closed before the body ended" });
       else this.recorder.abort(r.id);
     });
@@ -146,7 +147,7 @@ export class StateProxy {
     if (state.readOnly && !classified.kinds.has("read") && !new RegExp(state.config.refreshRequests, "i").test(url.pathname)) return refuse("the State is read-only during a crawl");
     let decision = policy.decide(r.method, url, classified);
     // A sign-in is excused from the rules, and never from the scope.
-    if (decision.action !== "allow" && decision.layer === "rules" && signingIn && this.isSignInRequest(r, url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in", layer: "rules" };
+    if (decision.action !== "allow" && decision.layer === "rules" && signingIn && !classified.kinds.has("destructive") && this.isSignInRequest(url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in", layer: "rules" };
     if (decision.action !== "allow") return refuse(reason(decision));
     if (state.config.signIn === "static") {
       const value = await state.staticHeader().catch((err: Error) => err);
@@ -176,10 +177,9 @@ export class StateProxy {
     return r.body.getDecodedBuffer().catch(() => undefined);
   }
 
-  private isSignInRequest(r: CompletedRequest, url: URL, text: string | undefined): boolean {
-    if (r.method === "DELETE") return false;
+  private isSignInRequest(url: URL, text: string | undefined): boolean {
     const { loginRequests } = this.state.config;
-    if (loginRequests && new RegExp(loginRequests, "i").test(url.pathname)) return true;
+    if (loginRequests && pathForms(url.pathname).permitted.every((p) => new RegExp(loginRequests, "i").test(p))) return true;
     const body = text ?? "";
     return this.state.signInValues.some((v) => v && (body.includes(v) || body.includes(encodeURIComponent(v)) || body.includes(new URLSearchParams([["", v]]).toString().slice(1)) || body.includes(JSON.stringify(v).slice(1, -1))));
   }

@@ -112,8 +112,10 @@ export class Recorder {
   /** Everything recorded in this folder, saved or not. */
   exchanges(): Exchange[] {
     const saved = readdirSync(this.folder).filter((f) => f.endsWith(".har")).sort().flatMap((f) => {
-      const context = readFileSync(join(this.folder, f.replace(/\.har$/, ".context.jsonl")), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id: string; state: string; by: string; how: string });
-      return readHar(readFileSync(join(this.folder, f), "utf8")).map((e) => ({ ...e, ...context[Number(e.id)]! }));
+      // The program may have ended between writing the two files.
+      const beside = join(this.folder, f.replace(/\.har$/, ".context.jsonl"));
+      const context = (existsSync(beside) ? readFileSync(beside, "utf8") : "").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id: string; state: string; by: string; how: string });
+      return readHar(readFileSync(join(this.folder, f), "utf8")).map((e) => ({ ...e, ...context[Number(e.id)] }));
     });
     return [...saved, ...this.finished];
   }

@@ -16,6 +16,8 @@ export interface SignInContext {
   browser: StateBrowser;
   loginUrl: string;
   secret: Secret;
+  /** Told what may stand in a page or an error from now on. */
+  typed: (values: string[]) => void;
   /** Asks a person for the code that was just sent. Undefined when none comes. */
   code: (page: Page, attempt: number) => Promise<string | undefined>;
 }
@@ -49,12 +51,13 @@ async function remember(page: Page) {
 }
 
 /** Fills in a login form. Throws with the reason when it did not work. */
-export async function signInWithForm({ state, browser, loginUrl, secret, code }: SignInContext): Promise<void> {
+export async function signInWithForm({ state, browser, loginUrl, secret, typed, code }: SignInContext): Promise<void> {
   const config: StateConfig = state.config;
   const { username, password } = secret;
   if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
   const page = await browser.page();
   state.signInValues = [username, password];
+  typed([username, password]);
   await page.goto(loginUrl, { waitUntil: "domcontentloaded" });
 
   const passwordField = () => visible(page, config.fields.password ? [config.fields.password] : PASSWORD);
@@ -71,6 +74,8 @@ export async function signInWithForm({ state, browser, loginUrl, secret, code }:
   }
   await second.fill(password);
   await remember(page);
+  // The request to come carries the password. A user name such as "admin" is too common to mark the ones after it.
+  state.signInValues = [password];
   const triggered = Date.now();
   await submit(second, page, config.fields.submit);
 
@@ -97,6 +102,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, code }:
     const value = config.code.from === "totp" ? totp(secret.totp ?? "") : await code(page, attempt);
     if (!value) throw new Error(`no code was given for the message sent at ${new Date(triggered).toISOString()}`);
     state.signInValues.push(value);
+    typed([username, password, value]);
     await field.fill(value);
     await remember(page);
     await submit(field, page, config.fields.submit);

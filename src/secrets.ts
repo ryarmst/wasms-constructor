@@ -19,17 +19,17 @@ export class FileSecrets implements SecretProvider {
   constructor(private readonly path: string) {}
 
   async missing(handles: string[]): Promise<string[]> {
-    const all = await this.read();
+    const all = await this.read(handles);
     return handles.filter((h) => !Object.hasOwn(all, h));
   }
 
   async get(handle: string): Promise<Secret> {
-    const all = await this.read();
+    const all = await this.read([handle]);
     if (!Object.hasOwn(all, handle)) throw new ConfigError(`${this.path}: no secret named ${handle}`);
     return all[handle]!;
   }
 
-  private async read(): Promise<Record<string, Secret>> {
+  private async read(asked: string[]): Promise<Record<string, Secret>> {
     const info = await stat(this.path).catch(() => undefined);
     if (!info) throw new ConfigError(`${this.path}: not found`);
     if (process.platform !== "win32" && info.mode & 0o077) throw new ConfigError(`${this.path}: other users can read it. Run: chmod 600 ${this.path}`);
@@ -40,8 +40,9 @@ export class FileSecrets implements SecretProvider {
     if (wrong) throw new ConfigError(`${this.path}: not valid YAML near line ${lines.linePos(wrong.pos[0]).line}. Put quotes around values with special characters.`);
     const result = z.record(z.string(), Secret).safeParse(document.toJS() ?? {});
     if (result.success) return result.data;
-    // Nor is the unknown key named: in `{ password:x }` it holds the password.
-    const [handle] = result.error.issues[0]!.path;
+    // Nor is a key named unless it was asked for: in `{ password:x }`, or in a line that lost its indent, it holds the password.
+    const [key] = result.error.issues[0]!.path;
+    const handle = key === undefined || asked.includes(String(key)) ? key : "an entry that was not asked for";
     throw new ConfigError(`${this.path}: ${handle === undefined ? "it needs one entry for each secret" : `${String(handle)} may hold only username, password, totp and value, each as text`}`);
   }
 }

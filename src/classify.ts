@@ -1,4 +1,5 @@
 // What a request does, as far as its method and body show it.
+import { createHash } from "node:crypto";
 import { Kind, parse as parseGraphQL, visit, type SelectionSetNode } from "graphql";
 
 export type RequestKind = "read" | "write" | "destructive" | "opaque";
@@ -23,6 +24,8 @@ export interface Classified {
   fields: ReadonlySet<string>;
   /** Why the request is opaque. */
   opaque?: string;
+  /** It opens a WebSocket. What is asked for follows in its messages. */
+  handshake?: true;
 }
 
 /** `is_admin`, `isAdmin` and `is-admin` are one name to most frameworks. */
@@ -31,6 +34,10 @@ export const normaliseField = (name: string) => name.toLowerCase().replace(/[_\-
 const MAX_DEPTH = 40;
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
 const OVERRIDES = ["x-http-method-override", "x-http-method", "x-method-override"];
+/** Normalised names under which clients send the id of an operation that the server has stored. */
+const STORED = new Set(["id", "documentid", "docid", "documenthash", "queryid", "queryhash"]);
+const PERSISTED = "a persisted GraphQL query, sent as a hash";
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const GRAPHQL_PATH = /(^|\/)(graphql|gql)(\/|$)/i;
 /** Messages of the two GraphQL WebSocket protocols that carry no operation. */
 const GRAPHQL_CONTROL = new Set(["connection_init", "connection_terminate", "ping", "pong", "complete", "stop"]);
@@ -41,6 +48,41 @@ class Reader {
   opaque: string | undefined;
   graphql: Array<"read" | "write"> = [];
   methods: string[] = [];
+  /** Hashes of the documents that were read, and of those that were only named. */
+  private readonly texts = new Set<string>();
+  private readonly persisted: string[] = [];
+  /** The id of a stored operation was sent, or its name. */
+  private stored = false;
+  private named = false;
+
+  /** A server may run what is named by an id or a hash, and ignore the harmless text beside it. */
+  finish(graphqlPath: boolean) {
+    if (this.persisted.some((h) => !this.texts.has(h))) this.cannotRead(PERSISTED);
+    if (this.stored && this.graphql.length) this.cannotRead("a GraphQL document beside the id of a stored one");
+    if (graphqlPath && !this.graphql.length && (this.stored || this.named)) this.cannotRead("a stored GraphQL operation, sent without its text");
+  }
+
+  /** A member or parameter of a GraphQL request, which is not one of its variables. */
+  private part(name: string, value: unknown) {
+    if (value === null || value === undefined || value === "") return;
+    if (STORED.has(normaliseField(name))) this.stored = true;
+    if (name === "operationName") this.named = true;
+    const { persistedQuery } = (name === "extensions" && typeof value === "object" ? value : {}) as { persistedQuery?: { sha256Hash?: unknown } };
+    if (persistedQuery) this.persisted.push(String(persistedQuery.sha256Hash).toLowerCase());
+  }
+
+  /** A parameter of the address or a field of a form. */
+  param(name: string, value: string, graphqlPath: boolean) {
+    const parsed = name === "variables" || name === "extensions" ? tryJson(value) : value;
+    if (parsed === undefined && graphqlPath) this.cannotRead(`GraphQL ${name} that do not parse`);
+    this.part(name, parsed);
+    if (name === "query" && !this.document(value) && graphqlPath) this.cannotRead("a GraphQL document that does not parse");
+  }
+
+  /** The request inside a message. */
+  payload(value: unknown) {
+    if (value && typeof value === "object") for (const [name, v] of Object.entries(value)) this.part(name, v);
+  }
 
   field(name: string) {
     // user[role], user.role and user/role name the same nested member in different frameworks.
@@ -72,6 +114,7 @@ class Reader {
       Argument: (node) => this.field(node.name.value),
       ObjectField: (node) => this.field(node.name.value),
     });
+    if (operations) this.texts.add(sha256(text));
     return operations > 0;
   }
 
@@ -89,51 +132,53 @@ class Reader {
     }
   }
 
-  json(value: unknown, onGraphQLPath: boolean, depth = 0): void {
+  /** `request` says that the value is a request or a batch of them, and not something inside one. */
+  json(value: unknown, onGraphQLPath: boolean, request: boolean, depth = 0): void {
     if (depth > MAX_DEPTH) return this.cannotRead("nested too deeply");
     if (typeof value === "string") {
       // JSON inside a JSON string, as multipart GraphQL and some RPC formats send it.
       const text = value.trim();
       if (/^[[{]/.test(text)) {
         const inner = tryJson(text);
-        if (inner !== undefined) this.json(inner, onGraphQLPath, depth + 1);
+        if (inner !== undefined) this.json(inner, onGraphQLPath, request, depth + 1);
       }
       return;
     }
     if (Array.isArray(value)) {
-      for (const v of value) this.json(v, onGraphQLPath, depth + 1);
+      for (const v of value) this.json(v, onGraphQLPath, request, depth + 1);
       return;
     }
     if (!value || typeof value !== "object") return;
     const object = value as Record<string, unknown>;
-    this.graphqlRequest(object, onGraphQLPath && depth <= 1);
+    this.graphqlRequest(object, onGraphQLPath, request);
     if (typeof object.jsonrpc === "string" && typeof object.method === "string") this.operations.push(object.method);
     if (typeof object._method === "string") this.methods.push(object._method);
     for (const [name, v] of Object.entries(object)) {
       this.field(name);
-      this.json(v, onGraphQLPath, depth + 1);
+      this.json(v, onGraphQLPath, false, depth + 1);
     }
   }
 
-  private graphqlRequest(object: Record<string, unknown>, expected: boolean) {
-    if (typeof object.query === "string" && this.document(object.query)) return;
-    const extensions = object.extensions as { persistedQuery?: unknown } | undefined;
-    if (extensions && typeof extensions === "object" && extensions.persistedQuery) return this.cannotRead("a persisted GraphQL query, sent as a hash");
-    if (!expected) return;
+  private graphqlRequest(object: Record<string, unknown>, onGraphQLPath: boolean, request: boolean) {
+    this.part("extensions", object.extensions);
+    const read = typeof object.query === "string" && this.document(object.query);
+    if (!request) return;
+    for (const [name, v] of Object.entries(object)) if (STORED.has(normaliseField(name))) this.part(name, v);
+    if (read || !onGraphQLPath) return;
     if (typeof object.query === "string") return this.cannotRead("a GraphQL document that does not parse");
-    if ("operationName" in object || "variables" in object || "id" in object || "documentId" in object || "doc_id" in object) this.cannotRead("a stored GraphQL operation, sent without its text");
+    if (Object.keys(object).some((n) => n === "operationName" || n === "variables" || STORED.has(normaliseField(n)))) this.cannotRead("a stored GraphQL operation, sent without its text");
   }
 
-  form(text: string) {
+  form(text: string, graphqlPath: boolean) {
     for (const [name, value] of new URLSearchParams(text)) {
       this.field(name);
       if (name === "_method") this.methods.push(value);
-      this.json(value, false);
-      if (name === "query") this.document(value);
+      this.json(value, graphqlPath, name === "operations");
+      this.param(name, value, graphqlPath);
     }
   }
 
-  multipart(text: string, boundary: string) {
+  multipart(text: string, boundary: string, graphqlPath: boolean) {
     const parts = text.split(`--${boundary}`).slice(1, -1);
     if (!parts.length) return this.cannotRead("a multipart body without parts");
     for (const part of parts) {
@@ -144,7 +189,8 @@ class Reader {
       const field = name[1] ?? name[2]!.trim();
       this.field(field);
       if (field === "_method") this.methods.push(value);
-      this.json(value, false);
+      this.json(value, graphqlPath, field === "operations");
+      this.param(field, value, graphqlPath);
     }
   }
 
@@ -179,16 +225,16 @@ function readBody(reader: Reader, body: Buffer, contentType: string, graphqlPath
   if (!text) return;
   const type = contentType.split(";")[0]!.trim().toLowerCase();
   const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
-  if (type === "multipart/form-data") return boundary ? reader.multipart(body.toString("utf8"), boundary[1] ?? boundary[2]!) : reader.cannotRead("a multipart body without a boundary");
+  if (type === "multipart/form-data") return boundary ? reader.multipart(body.toString("utf8"), boundary[1] ?? boundary[2]!, graphqlPath) : reader.cannotRead("a multipart body without a boundary");
   if (type === "application/graphql") return reader.document(text) ? undefined : reader.cannotRead("a GraphQL document that does not parse");
   // The content decides before the header does: some servers accept JSON sent as text/plain.
   const json = tryJson(text);
   if (json !== undefined && (typeof json === "object" || type.endsWith("json"))) {
-    reader.json(json, graphqlPath);
+    reader.json(json, graphqlPath, true);
     return;
   }
   if (text.startsWith("<")) return reader.xml(text);
-  if (type === "application/x-www-form-urlencoded") return reader.form(text);
+  if (type === "application/x-www-form-urlencoded") return reader.form(text, graphqlPath);
   reader.cannotRead(type ? `a ${type} body that does not parse` : "a body without a type that does not parse");
 }
 
@@ -210,13 +256,13 @@ export function classify(request: RequestFacts): Classified {
   for (const [name, value] of request.url.searchParams) {
     reader.field(name);
     if (name === "_method") reader.methods.push(value);
-    if (name === "query" && !reader.document(value) && graphqlPath) reader.cannotRead("a GraphQL document that does not parse");
-    if (graphqlPath && (name === "variables" || name === "extensions")) reader.json({ [name]: tryJson(value) }, false);
+    reader.param(name, value, graphqlPath);
+    if (graphqlPath && name === "variables") reader.json(tryJson(value), false, false);
   }
-  if (graphqlPath && !request.url.searchParams.has("query") && ["operationName", "id", "documentId", "doc_id"].some((n) => request.url.searchParams.has(n))) reader.cannotRead("a stored GraphQL operation, sent without its text");
   for (const h of OVERRIDES) if (request.headers[h]) reader.methods.push(one(request.headers[h]));
   if (request.body === undefined) reader.cannotRead("a body too large to read, or in an unknown encoding");
   else readBody(reader, request.body, one(request.headers["content-type"]), graphqlPath);
+  reader.finish(graphqlPath);
 
   const kinds = new Set<RequestKind>();
   const method = request.method.toUpperCase();
@@ -231,7 +277,7 @@ export function classify(request: RequestFacts): Classified {
   const action = one(request.headers.soapaction) || (/;\s*action="?([^";]+)/i.exec(one(request.headers["content-type"]))?.[1] ?? "");
   const named = action.replace(/["'\s]/g, "").split(/[/#:]/).at(-1);
   if (named) reader.operations.push(named);
-  return result(reader, kinds, method);
+  return { ...result(reader, kinds, method), ...(one(request.headers.upgrade).toLowerCase() === "websocket" ? { handshake: true as const } : {}) };
 }
 
 /** One message a client sends over a WebSocket. */
@@ -244,7 +290,9 @@ export function classifyMessage(data: Buffer, isBinary: boolean): Classified {
     const json = tryJson(text.replace(/^\d+(?=[[{])/, ""));
     if (json === undefined || typeof json !== "object") reader.cannotRead("a message that is not JSON");
     else {
-      reader.json(json, false);
+      reader.json(json, false, false);
+      reader.payload((json as { payload?: unknown }).payload);
+      reader.finish(false);
       const type = (json as { type?: unknown }).type;
       if (reader.graphql.length) return result(reader, new Set<RequestKind>(reader.graphql), "MESSAGE");
       if (!(typeof type === "string" && GRAPHQL_CONTROL.has(type))) return result(reader, new Set<RequestKind>(["write"]), "MESSAGE");
