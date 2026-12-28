@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
 import { classify } from "./classify.js";
-import { bare, type Policy } from "./policy.js";
+import { bare, outsideOf, type Policy } from "./policy.js";
 import { reason } from "./rules.js";
 import { isScript, type Recorder } from "./recorder.js";
 import { Gate } from "./gate.js";
@@ -57,7 +57,7 @@ export class StateProxy {
     await this.server.start();
     await this.gate.listen(this.server.port);
     const viaGate = (r: { tags: string[] }) => r.tags.includes(this.gate.tag);
-    const hosts = this.policy.config.invalidCertificates ? this.policy.config.targets.map((t) => bare(new URL(t).hostname)) : [];
+    const hosts = this.policy.config.invalidCertificates ? this.policy.config.scope.targets.map((t) => bare(new URL(t.origin).hostname)) : [];
     for (const secure of [false, true]) {
       const relay = new WebSocketRelay(secure, this.state, this.policy, this.recorder, this.dialer, hosts);
       this.relays.push(relay);
@@ -127,9 +127,14 @@ export class StateProxy {
     // The connection was opened for one host. A request in it that names another is refused.
     const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
     if (bare(r.destination.hostname) !== bare(url.hostname) || r.destination.port !== port) return refuse("the request names a host other than the one it connected to");
+    if (policy.scope.ended) return refuse(`out of scope: the engagement ended at ${policy.config.scope.until}`);
     if (group === "other") return refuse(`${url.host} is not in scope`);
 
+    const classified = classify({ method: r.method, url, headers: r.headers, body: await this.bodyOf(r) });
+    operations = classified.operations;
     if (group !== "target") {
+      const excluded = policy.scope.excluded({ url, classified });
+      if (excluded) return refuse(outsideOf(excluded));
       if (group === "asset") {
         for (const h of ["cookie", "authorization"]) delete headers[h];
         if (destination === "script") this.scripts.set(r.id, r.url);
@@ -138,11 +143,10 @@ export class StateProxy {
       return { headers };
     }
 
-    const classified = classify({ method: r.method, url, headers: r.headers, body: await this.bodyOf(r) });
-    operations = classified.operations;
     if (state.readOnly && !classified.kinds.has("read") && !new RegExp(state.config.refreshRequests, "i").test(url.pathname)) return refuse("the State is read-only during a crawl");
     let decision = policy.decide(r.method, url, classified);
-    if (decision.action !== "allow" && signingIn && this.isSignInRequest(r, url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in" };
+    // A sign-in is excused from the rules, and never from the scope.
+    if (decision.action !== "allow" && decision.layer === "rules" && signingIn && this.isSignInRequest(r, url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in", layer: "rules" };
     if (decision.action !== "allow") return refuse(reason(decision));
     const limit = await policy.spend(classified);
     if (limit) return refuse(limit);

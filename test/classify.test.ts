@@ -4,7 +4,7 @@ import { parseConfig } from "../src/config.js";
 import { decide, pathForms } from "../src/rules.js";
 import { RULES } from "./app.js";
 
-const { rules } = parseConfig(`name: t\ntargets: ["http://127.0.0.1"]\nstates: [{ name: A }]\n${RULES}`);
+const { rules } = parseConfig(`name: t\nscope: { targets: [{ origin: "http://127.0.0.1" }] }\nstates: [{ name: A }]\n${RULES}`);
 type Input = { method?: string; path?: string; type?: string; body?: string | Buffer | null; headers?: Record<string, string> };
 const facts = ({ method = "POST", path = "/api/x", type, body = "", headers = {} }: Input) => ({ method, url: new URL(path, "http://127.0.0.1"), headers: { ...(type ? { "content-type": type } : {}), ...headers }, body: body === null ? undefined : Buffer.from(body) });
 const kinds = (r: Input) => [...classify(facts(r)).kinds].sort().join("+");
@@ -87,7 +87,7 @@ describe("the rules of the design", () => {
     const only = [{ name: "public", match: { path: "^/public/" }, then: "allow" as const }];
     const go = (path: string) => decide(only, { method: "GET", url: new URL(path, "http://a"), classified: classify(facts({ method: "GET", path })) }).action;
     expect([go("/public/a"), go("/public/%2e%2e%2fadmin"), go("/public/..%2fadmin")]).toEqual(["allow", "ask", "ask"]);
-    expect(pathForms("/a/..;/b")).toContain("/b");
+    expect(pathForms("/a/..;/b").all).toContain("/b");
   });
 
   it("does not let a write permission cover what cannot be read", () => {

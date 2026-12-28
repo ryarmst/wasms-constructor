@@ -1,5 +1,5 @@
 // What a request does, as far as its method and body show it.
-import { Kind, parse as parseGraphQL, visit } from "graphql";
+import { Kind, parse as parseGraphQL, visit, type SelectionSetNode } from "graphql";
 
 export type RequestKind = "read" | "write" | "destructive" | "opaque";
 
@@ -17,6 +17,8 @@ export interface Classified {
   kinds: ReadonlySet<RequestKind>;
   /** GraphQL operations, SOAP operations and JSON-RPC methods. */
   operations: string[];
+  /** The request's own method and the ones it asks the server to use instead. */
+  methods: string[];
   /** Normalised names of every member, form field, argument and element. See normaliseField. */
   fields: ReadonlySet<string>;
   /** Why the request is opaque. */
@@ -59,17 +61,32 @@ class Reader {
       return false;
     }
     let operations = 0;
+    const fragments = new Map(doc.definitions.flatMap((d) => (d.kind === Kind.FRAGMENT_DEFINITION ? [[d.name.value, d.selectionSet] as const] : [])));
     visit(doc, {
       OperationDefinition: (node) => {
         operations++;
         this.graphql.push(node.operation === "mutation" ? "write" : "read");
         if (node.name) this.operations.push(node.name.value);
-        for (const s of node.selectionSet.selections) if (s.kind === Kind.FIELD) this.operations.push(s.name.value);
+        this.rootFields(node.selectionSet, fragments, new Set());
       },
       Argument: (node) => this.field(node.name.value),
       ObjectField: (node) => this.field(node.name.value),
     });
     return operations > 0;
+  }
+
+  /** What an operation asks for first, also when it is inside a fragment. */
+  private rootFields(set: SelectionSetNode, fragments: ReadonlyMap<string, SelectionSetNode>, seen: Set<string>) {
+    for (const s of set.selections) {
+      if (s.kind === Kind.FIELD) this.operations.push(s.name.value);
+      else if (s.kind === Kind.INLINE_FRAGMENT) this.rootFields(s.selectionSet, fragments, seen);
+      else if (!seen.has(s.name.value)) {
+        seen.add(s.name.value);
+        const fragment = fragments.get(s.name.value);
+        if (fragment) this.rootFields(fragment, fragments, seen);
+        else this.cannotRead("a GraphQL document with a fragment that is missing");
+      }
+    }
   }
 
   json(value: unknown, onGraphQLPath: boolean, depth = 0): void {
@@ -133,6 +150,8 @@ class Reader {
 
   xml(text: string) {
     if (/<!DOCTYPE|<!ENTITY/i.test(text)) return this.cannotRead("XML with a DTD");
+    // An element in a comment is not one, and would hide the real operation.
+    text = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g, " ");
     const names = [...text.matchAll(/<([A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)([^<>]*)>/g)];
     if (!names.length) return this.cannotRead("XML that does not parse");
     for (const [, , element, attributes] of names) {
@@ -179,10 +198,10 @@ function ofMethod(method: string): RequestKind {
   return SAFE.has(m) ? "read" : "write";
 }
 
-function result(reader: Reader, kinds: Set<RequestKind>): Classified {
+function result(reader: Reader, kinds: Set<RequestKind>, method: string): Classified {
   if (reader.opaque) kinds.add("opaque");
   if (kinds.size > 1) kinds.delete("read");
-  return { kinds, operations: [...new Set(reader.operations)], fields: reader.fields, ...(reader.opaque ? { opaque: reader.opaque } : {}) };
+  return { kinds, operations: [...new Set(reader.operations)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(reader.opaque ? { opaque: reader.opaque } : {}) };
 }
 
 export function classify(request: RequestFacts): Classified {
@@ -194,6 +213,7 @@ export function classify(request: RequestFacts): Classified {
     if (name === "query" && !reader.document(value) && graphqlPath) reader.cannotRead("a GraphQL document that does not parse");
     if (graphqlPath && (name === "variables" || name === "extensions")) reader.json({ [name]: tryJson(value) }, false);
   }
+  if (graphqlPath && !request.url.searchParams.has("query") && ["operationName", "id", "documentId", "doc_id"].some((n) => request.url.searchParams.has(n))) reader.cannotRead("a stored GraphQL operation, sent without its text");
   for (const h of OVERRIDES) if (request.headers[h]) reader.methods.push(one(request.headers[h]));
   if (request.body === undefined) reader.cannotRead("a body too large to read, or in an unknown encoding");
   else readBody(reader, request.body, one(request.headers["content-type"]), graphqlPath);
@@ -207,7 +227,11 @@ export function classify(request: RequestFacts): Classified {
     if (SAFE.has(method) && request.body?.length) kinds.add("write");
   }
   for (const m of reader.methods) kinds.add(ofMethod(m));
-  return result(reader, kinds);
+  // Some SOAP servers choose the operation by the header and not by the body.
+  const action = one(request.headers.soapaction) || (/;\s*action="?([^";]+)/i.exec(one(request.headers["content-type"]))?.[1] ?? "");
+  const named = action.replace(/["'\s]/g, "").split(/[/#:]/).at(-1);
+  if (named) reader.operations.push(named);
+  return result(reader, kinds, method);
 }
 
 /** One message a client sends over a WebSocket. */
@@ -222,9 +246,9 @@ export function classifyMessage(data: Buffer, isBinary: boolean): Classified {
     else {
       reader.json(json, false);
       const type = (json as { type?: unknown }).type;
-      if (reader.graphql.length) return result(reader, new Set<RequestKind>(reader.graphql));
-      if (!(typeof type === "string" && GRAPHQL_CONTROL.has(type))) return result(reader, new Set<RequestKind>(["write"]));
+      if (reader.graphql.length) return result(reader, new Set<RequestKind>(reader.graphql), "MESSAGE");
+      if (!(typeof type === "string" && GRAPHQL_CONTROL.has(type))) return result(reader, new Set<RequestKind>(["write"]), "MESSAGE");
     }
   }
-  return result(reader, new Set<RequestKind>([reader.opaque ? "write" : "read"]));
+  return result(reader, new Set<RequestKind>([reader.opaque ? "write" : "read"]), "MESSAGE");
 }

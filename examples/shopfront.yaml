@@ -1,10 +1,18 @@
 # An engagement: what may be reached, by whom, and under which rules.
 # Start it with: wasms-constructor up examples/shopfront.yaml
 name: shopfront
-targets: ["http://127.0.0.1:8081"]
-unlistedAssets: allow # "ask" for anything but a test system
 
-# The first rule that matches wins. In phase C1 "ask" refuses.
+# What the client agreed to. It is checked before the rules, and nothing during a run widens it.
+scope:
+  targets:
+    - { origin: "http://127.0.0.1:8081" } # paths: ["/portal/", "/api/"] would allow only what begins like that
+  # exclude:
+  #   - { path: "^/api/payments/", reason: The payment provider did not agree }
+  #   - { path: "^/graphql$", operation: "^refund", reason: Refunds go to the bank }
+  # until: 2027-01-15T18:00:00Z
+  unlistedAssets: allow # "ask" or "refuse" for anything but a test system
+
+# Inside the scope, the first rule that matches wins. In this version "ask" refuses.
 rules:
   - { name: no identity changes, match: { writes: true, bodyField: [role, isAdmin, permissions, password] }, then: ask }
   - { name: cannot be read, match: { kind: opaque }, then: ask }

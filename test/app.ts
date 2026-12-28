@@ -114,8 +114,8 @@ export async function testServer(more: Record<string, [status: number, type: str
   return result;
 }
 
-export function config(app: TestServer, more = "", states = "states: [{ name: Anonymous }]"): Config {
-  return parseConfig(`name: test\ntargets: ["${app.origin}"]\n${RULES}\n${states}\n${more}`);
+export function config(app: TestServer, more = "", states = "states: [{ name: Anonymous }]", scope = `targets: [{ origin: "${app.origin}" }]`): Config {
+  return parseConfig(`name: test\nscope: { ${scope} }\n${RULES}\n${states}\n${more}`);
 }
 
 export async function started(config: Config, secrets: Record<string, Secret> = {}, options: Options = {}, folder = mkdtempSync(join(tmpdir(), "wasms-constructor-"))): Promise<Constructor> {

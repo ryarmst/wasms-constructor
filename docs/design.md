@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, and **C2** except for computed sign-in and its measurements; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
+Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first step of **C3**, the scope; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
 
 ## Purpose
 
@@ -219,13 +219,14 @@ scope:
 ```
 
 - `exclude` wins over `targets`. With `paths`, everything else on that origin is refused.
-- Paths are compared in every form a server may read them, as the rules do now. A request is in scope only if all forms are, and excluded if any form is.
-- An exclusion can also name a `method`, which is how an excluded Interaction from the model is written down.
-- An exclusion by operation names its path too. An opaque request to that path is refused, because it may contain the operation.
+- `paths` are matched from the first character of the path on, so `/portal/` does not cover `/x/portal/`.
+- Paths are compared in every form a server may read them, as the rules do. A request is in scope only if all forms are, and excluded if any form is.
+- An exclusion needs a `path` or a `url`, which is matched against the whole address. It can also name a `method`, also when a header or field overrides the method. When several are given, all have to match. It holds for asset and sign-in hosts too.
+- An exclusion by operation covers GraphQL operations and the fields they ask for, SOAP operations and JSON-RPC methods. At that address, a request that cannot be read, or that writes and names no operation, is refused as well, because it may be that operation.
 - Scope holds during a sign-in and in a person's own window. The login page and its scripts must therefore be inside it, which `up` checks before it starts.
 - Every log entry and context file names the scope by a hash of its content, so a reader can tell under which scope an exchange was sent.
 
-Today `targets` stands at the top level, takes whole origins, and has no exclusions. The new form replaces it in C3, before any target that is not a local test application.
+The scope cannot be narrowed during a run yet. That needs the operator interface (step 3 of C3).
 
 ### Exclusions from the model
 
@@ -241,10 +242,13 @@ The constructor therefore takes only refusals from the model:
 | --- | --- |
 | `excludes` of a Target Scope | Refused, matched against the full URL |
 | `outOfScope` with `urlPattern` | Refused, matched against the full URL and against the path |
-| `outOfScope` with `groups` or references | Resolved with `scopeOf` from `@wasms/core` to the Interactions it covers. Requests that fit their method and path template, or their operation, are refused. |
+| `outOfScope` with `targetScopeRefs` | Everything under the base URL of that Target Scope is refused |
+| `outOfScope` with `groups`, `interfaceRefs` or `interactionRefs` | Resolved to the Interactions it covers. Requests that fit their method and path template, or their operation, are refused. |
 | `inScope` | Refuses nothing. It decides which untested cells the agent works on. |
 
-The exclusions are read once at startup, so an agent that edits the model during a run changes nothing. Between runs an exclusion could still disappear, and one that names a group does not reach routes that are not mapped yet. **Whatever the client ruled out belongs in the engagement scope.** An exclusion that cannot be translated stops the start and is named, so that it is not lost silently.
+The exclusions are read once at startup, so an agent that edits the model during a run changes nothing. Between runs an exclusion could still disappear, and one that names a group does not reach routes that are not mapped yet. **Whatever the client ruled out belongs in the engagement scope.** An exclusion that cannot be translated stops the start and is named, so that it is not lost silently. That includes a group or reference for which the model has no Interaction.
+
+`up --model <folder>` reads the exclusions and prints where they cover more or less than the model says. A WebSocket is refused whole, for example, because its messages are not told apart by name. Which Interactions a rule selects is decided as `scopeOf` in `@wasms/core` does, in a copy of its few lines until that package is published. With several Engagements, `--engagement` names the one that counts. Its dates are not used: the end of the test is `until`.
 
 ### Host groups
 
@@ -601,7 +605,7 @@ HAR has no place for WebSocket messages. The proxy writes them to the log at fir
 | `ingest_capture`, `map_traffic`, the mapping checks | L3, not started | GraphQL and SOAP cannot be mapped from traffic without a script |
 | `gaps`, `record_gap`, how an Interaction was found | L4, not started | Leads stay in the run folder |
 | Engagements, `excludes` and `scopeOf` | Done | |
-| `@wasms/core` and `@wasms/materialize` as packages | Private, not published. **First in order,** because two parts here wait for it. | No computed sign-in. Exclusions by `groups` or references stop the start. |
+| `@wasms/core` and `@wasms/materialize` as packages | Private, not published. **First in order,** because computed sign-in waits for it. | No computed sign-in. The selection of Interactions by an Engagement is copied here. |
 | Computation steps in Workflows ([ADR 0028](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/decisions/0028-computation-steps.md)) | Done in the model. WASMS does not run Workflows. | Computed sign-in here has to run them, for example to decode a token taken from a page |
 
 Building the constructor first is useful for REST applications. For the full loop, L3 is the part that matters most. Discovery beyond the crawl depends on L2, and would gain from moving `record_gap` forward from L4.
@@ -636,6 +640,8 @@ Steps 1 and 2 come first because the later ones build on the configuration. If m
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
+**C3 on 2026-12-28:** step 1 is built, and `test/scope.test.ts` is its test. The other five steps are not started.
+
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 
 | Front end | Requests written plainly in the bundle | Found with method and path |
@@ -669,7 +675,7 @@ The count of plain requests comes from a text search, so it leaves out what only
 1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.*
 2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
 3. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
-4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm now.* Computed sign-in and exclusions by group wait for them, and the Orchestrator needs them too if it is written in TypeScript. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
+4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm now.* Computed sign-in waits for them, and the Orchestrator needs them too if it is written in TypeScript. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
 5. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
 ## Changes

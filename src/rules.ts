@@ -5,6 +5,8 @@ export interface Decision {
   action: "allow" | "ask" | "refuse";
   /** The rule's name, or what decided when no rule did. */
   rule: string;
+  /** What decided. Only a rule can give way to a sign-in or to a person's approval. */
+  layer: "scope" | "model" | "rules";
 }
 
 export interface Subject {
@@ -13,30 +15,46 @@ export interface Subject {
   classified: Classified;
 }
 
+/** Decodes what can be decoded. One malformed escape must not hide the rest of a path. */
+export const decode = (path: string) =>
+  path.replace(/(%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return Buffer.from(run.replaceAll("%", ""), "hex").toString("latin1");
+    }
+  });
+
 /**
  * The ways a server may read a path. A rule about /logout has to hold for
  * /%6cogout, //logout and /x/../logout as well.
+ *
+ * A restriction applies when any of `all` matches. A permission needs every one of
+ * `permitted`, which leaves out the path without its last slash.
  */
-export function pathForms(pathname: string): string[] {
+export function pathForms(pathname: string): { all: string[]; permitted: string[] } {
   const forms = new Set([pathname]);
   let current = pathname;
   for (let i = 0; i < 3; i++) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(current);
-    } catch {
-      break;
-    }
+    const decoded = decode(current);
     if (decoded === current) break;
     forms.add((current = decoded));
   }
-  const parts: string[] = [];
-  for (const part of current.replace(/\\/g, "/").split("/").map((p) => p.replace(/;.*$/, ""))) {
-    if (part === "..") parts.pop();
-    else if (part && part !== ".") parts.push(part);
+  const permitted = [...forms];
+  const all = [...forms];
+  // A server may decode once and then resolve, so each form is resolved, not only the last.
+  for (const form of forms) {
+    const parts: string[] = [];
+    for (const part of form.replace(/\\/g, "/").split("/").map((p) => p.replace(/;.*$/, ""))) {
+      if (part === "..") parts.pop();
+      else if (part && part !== ".") parts.push(part);
+    }
+    const clean = `/${parts.join("/")}`;
+    const same = parts.length && /[/\\]$/.test(form) ? `${clean}/` : clean;
+    permitted.push(same);
+    all.push(same, clean);
   }
-  forms.add(`/${parts.join("/")}`);
-  return [...forms];
+  return { all: [...new Set(all)], permitted: [...new Set(permitted)] };
 }
 
 const has = (kinds: ReadonlySet<RequestKind>, ...wanted: RequestKind[]) => wanted.some((k) => kinds.has(k));
@@ -46,7 +64,7 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
   const { classified, url } = subject;
   // Permission must hold for every reading of the path; a restriction applies if any reading matches.
   const paths = pathForms(url.pathname);
-  const onPath = (re: RegExp) => (then === "allow" ? paths.every((p) => re.test(p)) : paths.some((p) => re.test(p)));
+  const onPath = (re: RegExp) => (then === "allow" ? paths.permitted.every((p) => re.test(p)) : paths.all.some((p) => re.test(p)));
   if (match.writes !== undefined && match.writes !== has(classified.kinds, "write", "destructive")) return false;
   if (match.kind && !classified.kinds.has(match.kind)) return false;
   if (match.method && match.method.toUpperCase() !== subject.method.toUpperCase()) return false;
@@ -69,8 +87,8 @@ export const reason = (d: Decision) => (d.action === "ask" ? `${d.rule} (needs a
 /** The first matching rule wins. Without one, the request needs a person. */
 export function decide(rules: readonly RuleConfig[], subject: Subject): Decision {
   const rule = rules.find((r) => matches(r, subject));
-  if (rule) return { action: rule.then, rule: rule.name };
-  return { action: "ask", rule: classifiedDefault(subject.classified) };
+  if (rule) return { action: rule.then, rule: rule.name, layer: "rules" };
+  return { action: "ask", rule: classifiedDefault(subject.classified), layer: "rules" };
 }
 
 const classifiedDefault = (c: Classified) => (c.opaque ? `no rule allows ${c.opaque}` : "no rule matches");

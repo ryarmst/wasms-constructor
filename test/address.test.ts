@@ -19,13 +19,13 @@ it("gives the codes of RFC 6238", () => {
 });
 
 it("explains what is wrong with a configuration", () => {
-  expect(() => parseConfig('name: a\ntargets: ["http://x/path"]\nstates: [{ name: A, signIn: form }]')).toThrow(/targets\.0: use an origin[\s\S]*need a secret/);
-  expect(() => parseConfig('name: a\ntargets: ["http://x"]\nstates: [{ name: A }]\nruls: []')).toThrow(/ruls/);
+  expect(() => parseConfig('name: a\nscope: { targets: [{ origin: "http://x/path" }] }\nstates: [{ name: A, signIn: form }]')).toThrow(/targets\.0\.origin: use an origin[\s\S]*need a secret/);
+  expect(() => parseConfig('name: a\nscope: { targets: [{ origin: "http://x" }] }\nstates: [{ name: A }]\nruls: []')).toThrow(/ruls/);
 });
 
 it("wants the secrets file to be private", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wasms-constructor-"));
-  writeFileSync(join(dir, "e.yaml"), 'name: a\ntargets: ["http://x"]\nstates: [{ name: A, signIn: form, secret: s/a }]');
+  writeFileSync(join(dir, "e.yaml"), 'name: a\nscope: { targets: [{ origin: "http://x" }] }\nstates: [{ name: A, signIn: form, secret: s/a }]');
   writeFileSync(join(dir, "secrets.yaml"), "s/a: { username: a, password: b }", { mode: 0o644 });
   await expect(loadConfig(join(dir, "e.yaml"))).rejects.toThrow(/chmod 600/);
 });
