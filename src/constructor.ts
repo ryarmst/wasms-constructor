@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
+import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { launch, StateBrowser, type StorageState } from "./browser.js";
 import { classify } from "./classify.js";
@@ -17,7 +18,7 @@ import { readHtml } from "./responses.js";
 import type { Exclusion } from "./scope.js";
 import { StateSecrets, type SecretProvider } from "./secrets.js";
 import { signInWithForm } from "./signin.js";
-import { StateSession } from "./state.js";
+import { BusyError, StateSession } from "./state.js";
 
 export interface Options {
   headless?: boolean;
@@ -26,6 +27,10 @@ export interface Options {
   maxBody?: number;
   /** What the WASMS model leaves out. */
   exclusions?: Exclusion[];
+  /** Told of each request that waits for approval. */
+  tellApproval?: (approval: Approval) => void;
+  /** How long a request is held while someone is watching, in milliseconds. */
+  hold?: number;
 }
 
 export interface DirectRequest {
@@ -91,7 +96,7 @@ export class Constructor {
     private readonly options: Options = {},
   ) {
     this.recorder = new Recorder(folder);
-    this.policy = new Policy(config, this.recorder, options.exclusions);
+    this.policy = new Policy(config, this.recorder, options.exclusions, { ...(options.tellApproval ? { onApproval: options.tellApproval } : {}), ...(options.hold === undefined ? {} : { hold: options.hold }) });
     this.recorder.scope = this.policy.scope.hash;
     this.origin = config.scope.targets[0]!.origin;
     this.checkStart();
@@ -100,7 +105,7 @@ export class Constructor {
       if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state, method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: factsOf(e).operations });
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret )/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
+    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused)/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.dialer = new Dialer(
       (host, port) => this.policy.reach(host, port),
@@ -165,6 +170,7 @@ export class Constructor {
 
   async stop() {
     this.people.close();
+    this.policy.approvals.release();
     await this.chromium?.close();
     await Promise.all([...this.states.values()].map((s) => s.proxy.stop()));
     await this.dialer.close();
@@ -179,6 +185,7 @@ export class Constructor {
   private runtime(name: string): Runtime {
     const found = this.states.get(name.toLowerCase());
     if (!found) throw new Error(`no State named ${name}. States: ${this.sessions.map((s) => s.name).join(", ")}`);
+    if (this.policy.paused) throw new BusyError("the run is paused. Nothing is sent until a person resumes it. Use wait.");
     return found;
   }
 
@@ -192,6 +199,11 @@ export class Constructor {
       const saved = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as StorageState) : undefined;
       return StateBrowser.open(this.chromium!, runtime.session.name, runtime.proxy.access, this.recorder, saved);
     })());
+  }
+
+  /** Wakes whoever waits for a person. */
+  changed() {
+    this.people.changed();
   }
 
   /** The proxy settings of a State's browser. For tests. */
@@ -217,10 +229,11 @@ export class Constructor {
     });
   }
 
-  /** Until no request has been open for 300 ms, or 3 seconds, since an event stream never ends. */
+  /** Until no request has been open for 300 ms, or 3 seconds, since an event stream never ends. A request held for a person is waited for. */
   private async settle(state: string) {
     let quiet = Date.now();
-    for (const end = Date.now() + 3000; Date.now() < end && Date.now() - quiet < 300; await new Promise((r) => setTimeout(r, 50))) if (this.recorder.unsaved(state).open) quiet = Date.now();
+    const held = () => this.policy.approvals.held(state) > 0;
+    for (const end = Date.now() + 3000; Date.now() < (held() ? end + 9000 : end) && Date.now() - quiet < 300; await new Promise((r) => setTimeout(r, 50))) if (this.recorder.unsaved(state).open || held()) quiet = Date.now();
   }
 
   pageUrl(url: string): string {
@@ -334,7 +347,7 @@ export class Constructor {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
         for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url);
-        while (frontier.queue.length && pages.length < maxPages && Date.now() - since < ANSWER_WITHIN - 8000) {
+        while (frontier.queue.length && pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
           const url = frontier.queue.shift()!;
           const { origin, pathname, searchParams } = new URL(url);
           const kind = `${origin}${generalise(pathname)}?${[...searchParams.keys()].sort()}`;

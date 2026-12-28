@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first two steps of **C3**, scope and secrets; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
+Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first three steps of **C3**, scope, secrets and the operator interface; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
 
 ## Purpose
 
@@ -155,6 +155,23 @@ People and their tools use one interface, with commands over HTTP and a stream o
 | Leads | List, add, take |
 | Files | Fetch HAR files and scripts, so that clients do not need the same disk |
 
+Built so far, all with the operator token:
+
+| Address | Does |
+| --- | --- |
+| `GET /` | The web page. It holds no data and needs no token; the token comes in the fragment of its address. |
+| `GET /state` | Everything the page shows, apart from the log |
+| `GET /events` | One JSON object per line: the state after each change, and each line of the log. With `?attended`, requests are held for a decision while the connection is open. |
+| `GET /requests`, `GET /pictures/<id>` | Open person requests, and the picture that belongs to one |
+| `POST /requests` | Answers or refuses a person request |
+| `POST /approvals` | Decides one or more requests: `once`, `run`, `always`, `refuse` |
+| `POST /hosts` | Allows or refuses an asset host that pages asked for |
+| `POST /rules`, `POST /scope` | Replaces the rules, or narrows the scope, for this run |
+| `POST /sign-in` | Signs a State in |
+| `POST /run` | `pause`, `resume`, `stop` |
+
+Taking over and handing back, importing and lending a session come with steps 4 and 5. Leads, files and the helper token come with the first extension (C4).
+
 There are three tokens:
 
 | Token | Held by | Allows |
@@ -226,7 +243,7 @@ scope:
 - Scope holds during a sign-in and in a person's own window. The login page and its scripts must therefore be inside it, which `up` checks before it starts.
 - Every log entry and context file names the scope by a hash of its content, so a reader can tell under which scope an exchange was sent.
 
-The scope cannot be narrowed during a run yet. That needs the operator interface (step 3 of C3).
+A person can narrow the scope during a run, with more exclusions or an earlier end. The hash changes with it. An exchange keeps the hash of the scope it was sent under, and an approval given earlier does not hold outside the new scope.
 
 ### Exclusions from the model
 
@@ -327,13 +344,13 @@ Cloud metadata addresses are always refused, including their IPv6-mapped forms. 
 
 ### Approvals
 
-A request that matches `ask` is held for a few seconds in case the person is watching, then refused with a message naming the rule. The request stays on the web page. Holding it for minutes would run into the timeouts of pages and MCP clients.
+A request that matches `ask` is held for up to 8 seconds if a person is watching, then refused with a message naming the rule. The request stays on the web page. Holding it for minutes would run into the timeouts of pages and MCP clients.
 
 - **After approval,** the agent sees it in `status` and tries again. For a direct request that means sending it again. For a click in the browser it means repeating the step, since the page has already shown an error.
-- **What an approval covers:** State, method, host, path, operation and body, with values. Fields that change on every request (CSRF tokens, idempotency keys, timestamps, signatures) are left out by name. Approving `role: editor` therefore does not approve `role: admin`.
+- **What an approval covers:** State, method, address with its query, operation, body and unusual headers, with values. Fields that change on every request (CSRF tokens, idempotency keys, timestamps, signatures) are left out by name. Approving `role: editor` therefore does not approve `role: admin`. A body that servers could read in different ways, for example JSON with the same member twice, counts byte for byte. One that is too large to show cannot be approved.
 - **When nobody is there,** the run either carries on and leaves the request in the queue (the default), or pauses.
 
-The page groups similar requests into one card. The choices are *allow once*, *allow for this run*, *always allow* and *refuse*. None of them reaches beyond the scope. The Orchestrator checks an *always allow* rule against the engagement again before storing it, since the engagement may have changed.
+The page groups similar requests into one card. The choices are *allow once*, *allow for this run*, *always allow* and *refuse*. None of them reaches beyond the scope. *Always allow* makes a rule from the method, host, path and operation. A rule cannot hold values, so the page shows its text and says that it covers every State, query and body. It is not offered for a request that cannot be read. The Orchestrator checks an *always allow* rule against the engagement again before storing it, since the engagement may have changed.
 
 ## Working with a person
 
@@ -641,7 +658,7 @@ Steps 1 and 2 come first because the later ones build on the configuration. If m
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-**C3 on 2026-12-28:** steps 1 and 2 are built. `test/scope.test.ts` and `test/secrets.test.ts` are their tests. The other four steps are not started, and neither is the provider that the Orchestrator will use.
+**C3 on 2026-12-28:** steps 1 to 3 are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts` and `test/operator.test.ts` are their tests. The other three steps are not started, and neither is the provider that the Orchestrator will use.
 
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 

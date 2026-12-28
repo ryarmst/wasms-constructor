@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
 import { classify } from "./classify.js";
-import { bare, outsideOf, type Policy } from "./policy.js";
-import { pathForms, reason } from "./rules.js";
+import { bare, outsideOf, PAUSED, type Policy } from "./policy.js";
+import { pathForms } from "./rules.js";
 import { isScript, type Recorder } from "./recorder.js";
 import { Gate } from "./gate.js";
 import { WebSocketRelay } from "./relay.js";
@@ -128,10 +128,12 @@ export class StateProxy {
     // The connection was opened for one host. A request in it that names another is refused.
     const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
     if (bare(r.destination.hostname) !== bare(url.hostname) || r.destination.port !== port) return refuse("the request names a host other than the one it connected to");
-    if (policy.scope.ended) return refuse(`out of scope: the engagement ended at ${policy.config.scope.until}`);
-    if (group === "other") return refuse(`${url.host} is not in scope`);
+    if (policy.scope.ended) return refuse(`out of scope: the engagement ended at ${policy.scope.config.until}`);
+    if (policy.paused) return refuse(PAUSED);
+    if (group === "other") return refuse(`${url.host} is not in scope${policy.wantAsset(url, r.method, destination, state.name) ? "; a person can add it as an asset host" : ""}`);
 
-    const classified = classify({ method: r.method, url, headers: r.headers, body: await this.bodyOf(r) });
+    const sent = await this.bodyOf(r);
+    const classified = classify({ method: r.method, url, headers: r.headers, body: sent });
     operations = classified.operations;
     if (group !== "target") {
       const excluded = policy.scope.excluded({ url, classified });
@@ -145,24 +147,34 @@ export class StateProxy {
     }
 
     if (state.readOnly && !classified.kinds.has("read") && !new RegExp(state.config.refreshRequests, "i").test(url.pathname)) return refuse("the State is read-only during a crawl");
-    let decision = policy.decide(r.method, url, classified);
-    // A sign-in is excused from the rules, and never from the scope.
-    if (decision.action !== "allow" && decision.layer === "rules" && signingIn && !classified.kinds.has("destructive") && this.isSignInRequest(url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in", layer: "rules" };
-    if (decision.action !== "allow") return refuse(reason(decision));
+    const given = first(headers.authorization);
+    const foreignCredential = call && given && given !== state.tokens.get(url.origin) ? `not the session's own (${createHash("sha256").update(given).digest("hex").slice(0, 12)})` : undefined;
+    const permit = await policy.permit(
+      { state: state.name, method: r.method, url, headers, body: sent, classified, how: state.how, ...(foreignCredential ? { foreignCredential } : {}) },
+      !state.readOnly,
+      async () => signingIn && !classified.kinds.has("destructive") && this.isSignInRequest(url, await r.body.getText().catch(() => "")),
+    );
+    if (!permit.allowed) return refuse(permit.rule);
     if (state.config.signIn === "static") {
       const value = await state.staticHeader().catch((err: Error) => err);
-      if (value instanceof Error) return refuse(value.message);
+      if (value instanceof Error) {
+        permit.undo();
+        return refuse(value.message);
+      }
       headers[state.config.header.toLowerCase()] = value;
     }
     const limit = await policy.spend(classified);
-    if (limit) return refuse(limit);
+    if (limit) {
+      permit.undo();
+      return refuse(limit);
+    }
 
     if (state.config.signIn !== "static" && !call && headers.authorization) state.tokens.set(url.origin, first(headers.authorization));
 
     const body = await r.body.getDecodedBuffer().catch(() => undefined);
     this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
     this.scripts.set(r.id, r.url);
-    this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: decision.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
+    this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: permit.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
     if (call) call.exchange = r.id;
     return { headers };
   }

@@ -76,13 +76,12 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
     if (!operations.length || !(then === "allow" ? operations.every((o) => re.test(o)) : operations.some((o) => re.test(o)))) return false;
   }
   if (match.bodyField && ![match.bodyField].flat().some((f) => classified.fields.has(normaliseField(f)))) return false;
+  // Allowing writes of a kind does not allow one that also deletes, such as a POST that asks for a DELETE.
+  if (then === "allow" && match.kind === "write" && classified.kinds.has("destructive")) return false;
   // What cannot be read is allowed only by a rule that says so.
   if (then === "allow" && classified.kinds.has("opaque") && match.kind !== "opaque") return false;
   return true;
 }
-
-/** What a refused request is told. Phase C1 has no approvals, so "ask" refuses. */
-export const reason = (d: Decision) => (d.action === "ask" ? `${d.rule} (needs a person's approval)` : d.rule);
 
 /** The first matching rule wins. Without one, the request needs a person. */
 export function decide(rules: readonly RuleConfig[], subject: Subject): Decision {

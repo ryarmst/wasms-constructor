@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wasms-constructor</title>
+<link rel="stylesheet" href="/page.css">
+<script type="module" src="/page.js"></script>
+</head>
+<body>
+<header>
+  <h1 id="name">wasms-constructor</h1>
+  <span id="status" role="status">Connecting</span>
+  <span class="grow"></span>
+  <button id="pause" hidden>Pause</button>
+  <button id="stop" class="danger" hidden>Stop</button>
+</header>
+<p id="problem" role="alert" hidden></p>
+<form id="enter" hidden>
+  <label for="token">Operator token</label>
+  <input id="token" type="password" autocomplete="off" required>
+  <button>Open</button>
+  <p class="quiet">It is part of the address that <code>wasms-constructor up</code> prints, and in <code>tokens.json</code> in the run folder.</p>
+</form>
+<main id="main" hidden>
+  <section aria-labelledby="waiting-title">
+    <h2 id="waiting-title">Waiting for you</h2>
+    <p id="nothing" class="quiet">Nothing at the moment.</p>
+    <div id="requests"></div>
+    <div id="hosts"></div>
+    <div id="approvals"></div>
+  </section>
+  <section aria-labelledby="states-title">
+    <h2 id="states-title">States</h2>
+    <div class="wide"><table>
+      <thead><tr><th>Name</th><th>Used by</th><th>Session</th><th>Not saved</th><th></th></tr></thead>
+      <tbody id="states"></tbody>
+    </table></div>
+    <p id="used" class="quiet"></p>
+  </section>
+  <section aria-labelledby="scope-title">
+    <h2 id="scope-title">Scope</h2>
+    <ul id="targets"></ul>
+    <h3>Excluded</h3>
+    <ul id="exclusions"></ul>
+    <form id="narrow">
+      <label>Path to exclude for this run <input id="exclude-path" placeholder="^/api/payments/" required></label>
+      <label>Reason <input id="exclude-reason" required></label>
+      <button>Exclude</button>
+    </form>
+    <p class="quiet">The scope can be narrowed here and never widened. That needs a change in the engagement and a restart.</p>
+  </section>
+  <section aria-labelledby="rules-title">
+    <h2 id="rules-title">Rules</h2>
+    <p class="quiet">The first rule that matches wins. Changes here hold for this run.</p>
+    <ol id="rules"></ol>
+  </section>
+  <section aria-labelledby="decided-title">
+    <h2 id="decided-title">Decided</h2>
+    <p id="undecided" class="quiet">Nothing yet.</p>
+    <ul id="decided"></ul>
+  </section>
+  <section aria-labelledby="log-title">
+    <h2 id="log-title">Log</h2>
+    <label class="quiet"><input type="checkbox" id="all"> Show every request</label>
+    <ol id="log" tabindex="0"></ol>
+  </section>
+</main>
+</body>
+</html>

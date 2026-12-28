@@ -34,7 +34,7 @@ export class Scope {
 
   constructor(
     readonly config: ScopeConfig,
-    fromModel: Exclusion[] = [],
+    private readonly fromModel: Exclusion[] = [],
   ) {
     this.exclusions = [...config.exclude, ...fromModel];
     this.hash = createHash("sha256").update(JSON.stringify({ ...config, exclude: this.exclusions })).digest("hex").slice(0, 16);
@@ -48,6 +48,12 @@ export class Scope {
     // Either reading of the case excludes: some servers ignore it, and `(?!public)` means less without it.
     const compile = (p: string | undefined) => (p === undefined ? undefined : [new RegExp(p), new RegExp(p, "i")]);
     this.compiled = this.exclusions.map((exclusion) => ({ exclusion, url: compile(exclusion.url), path: compile(exclusion.path), operation: compile(exclusion.operation) }));
+  }
+
+  /** The same scope with more exclusions or an earlier end. There is no way to make it wider. */
+  narrow({ exclude = [], until }: { exclude?: ExclusionConfig[]; until?: string }): Scope {
+    const earlier = until !== undefined && (this.config.until === undefined || Date.parse(until) < Date.parse(this.config.until)) ? { until } : {};
+    return new Scope({ ...this.config, ...earlier, exclude: [...this.config.exclude, ...exclude] }, this.fromModel);
   }
 
   get ended(): boolean {

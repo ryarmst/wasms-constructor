@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { parse } from "yaml";
+import { isSeq, parse, parseDocument } from "yaml";
 import * as z from "zod";
 
 export const regex = z.string().refine((s) => {
@@ -21,7 +21,7 @@ const Match = z.strictObject({
   bodyField: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
 });
 
-const Rule = z.strictObject({ name: z.string().min(1), match: Match, then: z.enum(["allow", "ask", "refuse"]) });
+export const Rule = z.strictObject({ name: z.string().min(1), match: Match, then: z.enum(["allow", "ask", "refuse"]) });
 
 const Code = z.strictObject({
   from: z.enum(["person", "totp"]),
@@ -64,7 +64,7 @@ const origin = z.string().transform((s, ctx) => {
 
 const hostname = z.string().regex(/^[a-z0-9.-]+$/, "use a lower-case host name");
 
-const Exclusion = z
+export const Exclusion = z
   .strictObject({
     /** Matched against the whole address, with and without its query. */
     url: regex.optional(),
@@ -94,6 +94,8 @@ const Config = z.strictObject({
   invalidCertificates: z.boolean().default(false),
   secretsFile: z.string().default("secrets.yaml"),
   rules: z.array(Rule).default([]),
+  /** What a run does when a request needs approval and nobody is watching. */
+  unattended: z.enum(["continue", "pause"]).default("continue"),
   limits: z
     .strictObject({
       perMinute: z.number().int().positive().default(120),
@@ -135,6 +137,18 @@ export async function loadConfig(file: string, stdin: AsyncIterable<Buffer> = pr
     text = Buffer.concat(chunks).toString("utf8");
   } else text = await readFile(file, "utf8");
   return parseConfig(text, file === "-" ? "standard input" : file);
+}
+
+/** Puts a rule before all others in an engagement file, and leaves the rest of the file as it is. */
+export function withRule(text: string, rule: RuleConfig, file: string): string {
+  const document = parseDocument(text);
+  const node = document.createNode(rule, { flow: true });
+  const rules = document.get("rules");
+  if (isSeq(rules)) rules.items.unshift(node);
+  else document.set("rules", document.createNode([rule], { flow: false }));
+  const next = document.toString({ lineWidth: 0 });
+  parseConfig(next, file);
+  return next;
 }
 
 export function duration(text: string): number {

@@ -1,5 +1,6 @@
+import { Approvals, type Approval, type Asked, type Outcome } from "./approvals.js";
 import type { Classified } from "./classify.js";
-import type { Config } from "./config.js";
+import type { Config, RuleConfig } from "./config.js";
 import type { Reach } from "./dialer.js";
 import { decide, type Decision } from "./rules.js";
 import type { Recorder } from "./recorder.js";
@@ -21,16 +22,27 @@ export interface Refusal {
 const ASSET_DESTINATIONS = new Set(["script", "style", "font", "image"]);
 export const bare = (hostname: string) => hostname.replace(/^\[|\]$/g, "");
 const isLoopback = (hostname: string) => hostname === "localhost" || hostname.endsWith(".localhost") || bare(hostname) === "::1" || /^127\./.test(hostname);
+// Browsers send Sec-Fetch-Dest only to HTTPS and loopback, and a page cannot set it.
+const looksLikeAsset = (url: URL, method: string, destination: string) => method === "GET" && ASSET_DESTINATIONS.has(destination) && (url.protocol === "https:" || isLoopback(url.hostname));
 const portOf = (url: URL) => Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
 
 /** Scope, rules and limits: the same decision for pages, scripts, direct requests and WebSocket messages. */
+export const PAUSED = "the run is paused";
 export const outsideOf = (v: ScopeVerdict) => `${v.layer === "model" ? "excluded by the model" : "out of scope"}: ${v.why}`;
 
 export class Policy {
   readonly refusals: Refusal[] = [];
   readonly refusedHosts = new Map<string, number>();
   readonly used = { total: 0, writes: 0 };
-  readonly scope: Scope;
+  scope: Scope;
+  /** The rules of this run. They begin as those of the configuration, which is never rewritten. */
+  rules: RuleConfig[];
+  readonly approvals: Approvals;
+  /** Set by a person: nothing goes out until they resume. */
+  paused = false;
+  /** Asset hosts that a person added, and those that wait for one. */
+  readonly addedAssets = new Set<string>();
+  readonly wantedAssets = new Map<string, { count: number; example: string; state: string; refused?: true }>();
   private recent: number[] = [];
   private readonly targets: Array<{ host: string; port: number; secure: boolean }>;
 
@@ -41,8 +53,21 @@ export class Policy {
     readonly config: Config,
     private readonly recorder: Recorder,
     fromModel: Exclusion[] = [],
+    private readonly options: { onApproval?: (a: Approval) => void; hold?: number } = {},
   ) {
+    this.approvals = new Approvals(
+      (type, data) => this.recorder.log(type, data),
+      (a) => {
+        if (this.config.unattended === "pause" && !this.approvals.watchers) {
+          this.paused = true;
+          this.recorder.log("pause", { why: `nobody was there to decide on ${a.id}` });
+        }
+        this.options.onApproval?.(a);
+      },
+      this.options.hold,
+    );
     this.scope = new Scope(config.scope, fromModel);
+    this.rules = [...config.rules];
     this.targets = config.scope.targets.map((t) => new URL(t.origin)).map((u) => ({ host: bare(u.hostname), port: portOf(u), secure: u.protocol === "https:" }));
   }
 
@@ -56,29 +81,56 @@ export class Policy {
   reach(host: string, port: number): Reach {
     host = bare(host).toLowerCase();
     if (this.targets.some((t) => t.host === host && t.port === port)) return "target";
-    return this.config.scope.signIn.includes(host) || this.config.scope.assets.includes(host) || this.config.scope.unlistedAssets === "allow" ? "external" : "refuse";
+    return this.config.scope.signIn.includes(host) || this.isAssetHost(host) ? "external" : "refuse";
   }
 
   group(url: URL, method: string, destination: string, signingIn: boolean): Group {
     if (this.isTarget(url)) return "target";
     if (this.config.scope.signIn.includes(url.hostname)) return signingIn ? "sign-in" : "other";
-    const listed = this.config.scope.assets.includes(url.hostname) || this.config.scope.unlistedAssets === "allow";
-    // Browsers send Sec-Fetch-Dest only to HTTPS and loopback, and a page cannot set it.
-    if (listed && method === "GET" && ASSET_DESTINATIONS.has(destination) && (url.protocol === "https:" || isLoopback(url.hostname))) return "asset";
-    return "other";
+    return this.isAssetHost(url.hostname) && looksLikeAsset(url, method, destination) ? "asset" : "other";
+  }
+
+  private isAssetHost(host: string): boolean {
+    return this.config.scope.assets.includes(host) || this.config.scope.unlistedAssets === "allow" || this.addedAssets.has(host);
+  }
+
+  /** Notes an asset host that a person could add. False when they cannot, or have refused it. */
+  wantAsset(url: URL, method: string, destination: string, state: string): boolean {
+    if (this.config.scope.unlistedAssets !== "ask" || this.config.scope.signIn.includes(url.hostname) || !looksLikeAsset(url, method, destination)) return false;
+    const known = this.wantedAssets.get(url.hostname);
+    if (known) known.count++;
+    else if (this.wantedAssets.size < 100) this.wantedAssets.set(url.hostname, { count: 1, example: url.href.slice(0, 500), state });
+    return !this.wantedAssets.get(url.hostname)?.refused;
   }
 
   decide(method: string, url: URL, classified: Classified): Decision {
     const outside = this.scope.check({ url, classified });
     if (outside) return { action: "refuse", rule: outsideOf(outside), layer: outside.layer };
-    return decide(this.config.rules, { method, url, classified });
+    return decide(this.rules, { method, url, classified });
+  }
+
+  /**
+   * Whether a request may go out: by the scope, the rules, a sign-in's excuse, and a person, in that order.
+   * `undo` gives back an approval for one request that was not sent after all.
+   */
+  async permit(asked: Omit<Asked, "rule">, mayHold: boolean, excused: () => Promise<boolean> = async () => false): Promise<Outcome> {
+    const { method, url, classified } = asked;
+    const { action, rule, layer } = this.decide(method, url, classified);
+    if (action === "allow") return { allowed: true, rule, undo: () => {} };
+    // A sign-in is excused from the rules, and never from the scope.
+    if (layer === "rules" && (await excused())) return { allowed: true, rule: "part of the sign-in", undo: () => {} };
+    if (action === "refuse") return { allowed: false, rule };
+    const outcome = await this.approvals.ask({ ...asked, rule }, mayHold);
+    // The scope may have become narrower while a person was deciding.
+    const outside = this.scope.check({ url, classified });
+    return outside ? { allowed: false, rule: outsideOf(outside) } : outcome;
   }
 
   /** Counts a request against the limits. Waits when the minute is full. Returns the limit that refuses it, if one does. */
   async spend(classified: Classified): Promise<string | undefined> {
     const { limits } = this.config;
     const writes = !classified.kinds.has("read");
-    const full = () => (this.scope.ended ? `out of scope: the engagement ended at ${this.config.scope.until}` : this.used.total >= limits.total ? `limit of ${limits.total} requests reached` : writes && this.used.writes >= limits.writes ? `limit of ${limits.writes} writes reached` : undefined);
+    const full = () => (this.scope.ended ? `out of scope: the engagement ended at ${this.scope.config.until}` : this.paused ? PAUSED : this.used.total >= limits.total ? `limit of ${limits.total} requests reached` : writes && this.used.writes >= limits.writes ? `limit of ${limits.writes} writes reached` : undefined);
     for (const deadline = Date.now() + 20_000; ; ) {
       const now = Date.now();
       this.recent = this.recent.filter((t) => t > now - 60_000);

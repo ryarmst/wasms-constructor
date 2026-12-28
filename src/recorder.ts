@@ -16,6 +16,8 @@ export interface Exchange {
   url: string;
   requestHeaders: Headers;
   requestBody?: Buffer;
+  /** The hash of the scope it was sent under. */
+  scope?: string;
   response?: { status: number; statusText: string; headers: Headers; body?: Buffer; omitted?: string; ended: number };
 }
 
@@ -44,6 +46,9 @@ export class Recorder {
   /** The hash of the scope under which everything is sent. */
   scope = "";
 
+  /** Called for each line of the log. */
+  onLog: (entry: Record<string, unknown>) => void = () => {};
+
   /** Called for each finished exchange. */
   onExchange: (e: Exchange) => void = () => {};
 
@@ -54,11 +59,13 @@ export class Recorder {
   }
 
   log(type: string, data: Record<string, unknown>) {
-    appendFileSync(join(this.folder, "log.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), type, scope: this.scope, ...data })}\n`, { mode: 0o600 });
+    const entry = { at: new Date().toISOString(), type, scope: this.scope, ...data };
+    appendFileSync(join(this.folder, "log.jsonl"), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    this.onLog(entry);
   }
 
   begin(exchange: Exchange) {
-    this.pending.set(exchange.id, exchange);
+    this.pending.set(exchange.id, { ...exchange, scope: this.scope });
   }
 
   end(id: string, response: NonNullable<Exchange["response"]>) {
@@ -135,7 +142,7 @@ export class Recorder {
       const base = join(this.folder, `${number}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
       const har = { log: { version: "1.2", creator: { name: "wasms-constructor", version: "0.1.0" }, entries: exchanges.map(harEntry) } };
       writeFileSync(`${base}.har`, JSON.stringify(har), { mode: 0o600 });
-      const context = exchanges.map((e, entry) => ({ entry, id: e.id, state: e.state, by: e.by, how: e.how, scope: this.scope, ...this.takeInitiator(e) }));
+      const context = exchanges.map((e, entry) => ({ entry, id: e.id, state: e.state, by: e.by, how: e.how, scope: e.scope, ...this.takeInitiator(e) }));
       writeFileSync(`${base}.context.jsonl`, `${context.map((c) => JSON.stringify(c)).join("\n")}\n`, { mode: 0o600 });
       const counts = Map.groupBy(exchanges, (e) => `${e.method} ${new URL(e.url).origin}${new URL(e.url).pathname} ${e.response!.status}`);
       this.log("save", { state: name, har: `${base}.har`, entries: exchanges.length });

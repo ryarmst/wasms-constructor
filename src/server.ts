@@ -4,6 +4,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { Locator, Page } from "playwright";
 import * as z from "zod";
 import type { Analysis } from "./analysis.js";
+import type { Approval } from "./approvals.js";
 import type { Constructor } from "./constructor.js";
 import type { Lead } from "./leads.js";
 import { currentCall } from "./state.js";
@@ -53,7 +54,7 @@ function describeAnalysis(a: Analysis, folder: string): string {
 }
 
 function describeScope(c: Constructor): string[] {
-  const { targets, until } = c.config.scope;
+  const { targets, until } = c.policy.scope.config;
   const { exclusions } = c.policy.scope;
   const shown = exclusions.slice(0, 30).map((e) => `  ${[e.method, e.path ?? e.url, e.operation && `operation ${e.operation}`].filter(Boolean).join(" ")}: ${e.reason}`);
   return [
@@ -101,12 +102,12 @@ export function createServer(c: Constructor): McpServer {
 
   tool(
     "status",
-    "States with owner and session, open person requests, remaining limits, refused requests, and traffic not yet saved. Start here.",
+    "States with owner and session, open person requests, remaining limits, refused and approved requests, and traffic not yet saved. Start here.",
     z.object({}),
     async () => {
       const { limits } = c.config;
       const { used, refusals, refusedHosts } = c.policy;
-      const lines = [...describeScope(c), "", "States:"];
+      const lines = [...(c.policy.paused ? ["The run is paused. Nothing is sent until a person resumes it. Use wait."] : []), ...describeScope(c), "", "States:"];
       for (const s of c.sessions) {
         const { finished, open } = c.recorder.unsaved(s.name);
         lines.push(`  ${s.name}: owner ${s.owner}, ${s.config.signIn ? `session ${s.session}${s.detail ? ` (${s.detail})` : ""}` : "no sign-in"}, ${finished} exchanges not saved${open ? `, ${open} open` : ""}`);
@@ -126,6 +127,12 @@ export function createServer(c: Constructor): McpServer {
           counts.set(key, (counts.get(key) ?? 0) + 1);
         }
         seen.push("Refused:", ...[...counts].slice(-30).map(([k, n]) => `  ${k}${n > 1 ? ` ${n} times` : ""}`));
+      }
+      const decided = c.policy.approvals.all.filter((a) => a.status !== "used").sort((a, b) => a.last - b.last);
+      const line = (a: Approval) => `  ${a.state}: ${a.method} ${a.url.slice(0, 300)}${a.operations.length ? ` ${a.operations.join(", ")}` : ""}`;
+      for (const [title, wanted] of [["Approved by a person, try again:", ["once", "run", "always"]], ["Waiting for a person's approval:", ["open"]], ["Refused by a person, do not try again:", ["refused"]]] as const) {
+        const list = decided.filter((a) => (wanted as readonly string[]).includes(a.status)).slice(-15);
+        if (list.length) seen.push(title, ...list.map((a) => `${line(a)}${a.status === "once" ? " (once)" : ""}`));
       }
       if (refusedHosts.size) seen.push("Hosts out of scope:", ...[...refusedHosts].slice(0, 30).map(([h, n]) => `  ${h} ${n} times`));
       return lines.join("\n") + (seen.length ? `\n\n${fromApplication(seen.join("\n"))}` : "");
@@ -150,7 +157,7 @@ export function createServer(c: Constructor): McpServer {
     },
   );
 
-  tool("wait", "Returns when a person request is answered or a sign-in ends, or after the given time.", z.object({ seconds: z.number().int().min(1).max(45).default(45) }), async (args) => ((await c.people.change(args.seconds * 1000)) ? "Something changed. Call status." : "Nothing changed."), readOnly);
+  tool("wait", "Returns when a person answered a request, approved or refused one, or resumed the run, when a sign-in ends, or after the given time.", z.object({ seconds: z.number().int().min(1).max(45).default(45) }), async (args) => ((await c.people.change(args.seconds * 1000)) ? "Something changed. Call status." : "Nothing changed."), readOnly);
 
   tool("browser_navigate", "Opens an address in the State's page and returns a snapshot of it.", z.object({ state, url: z.string().describe("An address, or a path on the first target.") }), (a) => {
     const url = c.pageUrl(a.url);
