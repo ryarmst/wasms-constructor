@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-27. **Phase C1 is built** except for its shopfront run; the rest is proposed. This revision adds discovery beyond the crawl, people testing alongside the agent, and sign-ins that wait for a person. It also takes in [Gemini's review](https://github.com/ryarmst/wasms-constructor/pull/1). [The last section](#changes-in-this-revision) lists what changed and why.
+Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, and **C2** except for computed sign-in and its measurements; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
 
 ## Purpose
 
@@ -15,7 +15,7 @@ WASMS keeps crawling and testing outside its own repository ([ADR 0019](https://
 
 **In scope:** finding what the application exposes, and recording what each test identity gets from it with ordinary requests.
 
-**Out of scope:** attack payloads, fuzzing, race conditions and malformed requests. Those belong to the orchestrator and [`http-engine`](https://ryarmst.github.io/http-scan-engine/), which already has rate budgets, scope limits and wire-level control for them.
+**Out of scope:** attack payloads, fuzzing, race conditions and malformed requests. Those belong to the Orchestrator and [`http-engine`](https://ryarmst.github.io/http-scan-engine/), which already has rate budgets, scope limits and wire-level control for them.
 
 ### Ways to start
 
@@ -143,13 +143,14 @@ claude mcp add wasms -- wasms mcp --store ./store
 
 ### The operator interface
 
-People and their tools use one interface, with commands over HTTP and a stream of events. The web page, the extensions and later the orchestrator can all be clients of it.
+People and their tools use one interface, with commands over HTTP and a stream of events. The web page, the extensions and the Orchestrator can all be clients of it.
 
 | Area | Functions |
 | --- | --- |
 | Run | Pause, resume, stop, limits, log |
-| States | Sign in, take over, hand back, import a session |
+| States | Sign in, take over, hand back, import a session, [lend a session](#lending-a-session) |
 | Person requests | List, answer, refuse |
+| Scope | Read, narrow for this run |
 | Rules | Read, change for this run |
 | Leads | List, add, take |
 | Files | Fetch HAR files and scripts, so that clients do not need the same disk |
@@ -160,45 +161,115 @@ There are three tokens:
 | --- | --- | --- |
 | Agent | The harness | The MCP tools |
 | Helper | An extension | Listing and adding leads, answering person requests of the `code` kind |
-| Operator | The person | Everything, including approvals and rules |
+| Operator | The person and the Orchestrator | Everything else, including approvals, rules and lending a session. Nobody can widen the scope. |
 
-The constructor starts from a configuration and does not rewrite it. When a person chooses *always allow*, the rule applies to the run and is sent out as an event. The command line saves it to `engagement.yaml`, and an orchestrator would save it in its own store.
+### Alone or under the Orchestrator
 
-An orchestrator needs two things from this project. It can run an agent against the MCP endpoint, or call the operator interface without a model, for example to sign in and pass the session to `http-engine`. The agent loop itself stays outside this process. The interface is not frozen until the orchestrator exists.
+[The Orchestrator](https://github.com/ryarmst/The-Orchestrator) will manage engagements, credentials and scans for all projects of this family. The constructor works with it or without it, and has one format for its configuration in both cases.
+
+| | Alone | Under the Orchestrator |
+| --- | --- | --- |
+| Scope, rules, limits, States | `engagement.yaml`, written by a person | The same document, generated from the engagement and passed on standard input (`wasms-constructor up -`) |
+| Secrets | `secrets.yaml`, readable only by its owner | A [secret provider](#secrets) |
+| Exclusions from the WASMS model | `--model <folder>` | Already in the document |
+| An *always allow* choice | The command line adds the rule to `engagement.yaml` | Sent as an event. The Orchestrator checks it and stores it. |
+| Approvals and person requests | The constructor's web page or terminal | The same interface, shown wherever the Orchestrator chooses |
+
+Standard input keeps the document, and the token of the secret provider in it, out of files, command lines and environment variables that other programs can read. The constructor never rewrites its configuration.
+
+The Orchestrator can run an agent against the MCP endpoint, or call the operator interface without a model, for example to sign in and lend the session to `http-engine`. The agent loop itself stays outside this process. The interface is not frozen until the Orchestrator uses it.
 
 ### Keeping the agent inside the fence
 
-The proxy governs what the constructor sends. It cannot govern a harness that also has a shell: `curl`, a script or a web-fetch tool would bypass it, and the shell could edit the scope file or call the operator interface. A prompt asking the agent not to do that is not a control.
+The proxy governs what the constructor sends. It cannot govern a harness that also has a shell: `curl`, a script or a web-fetch tool would bypass it, and the shell could edit the configuration or call the operator interface. A prompt asking the agent not to do that is not a control.
 
 | Target | Requirement |
 | --- | --- |
 | Local test applications | A normal harness is acceptable. |
 | Anything else | The agent has no shell and no web tools, only the two MCP servers. Alternatively it runs in a container whose only routes lead to the two MCP endpoints and its model provider. It has no route to the proxy ports. |
 
-In both cases the scope file is read at startup from outside the agent's working folder.
+In both cases the configuration is read once, at startup, from outside the agent's working folder or from standard input.
 
 ## Scope and rules
+
+Three layers decide about a request. Each can only take away from what the one before it leaves.
+
+| Layer | Says | Comes from | Can a person override it during a run? |
+| --- | --- | --- | --- |
+| **1. Engagement scope** | What the client agreed to | `engagement.yaml` or the Orchestrator | No. It can be narrowed. Widening needs a change at the source and a restart, which keeps saved sessions. |
+| **2. Exclusions from the model** | What is dangerous in any test, and what this test leaves out | WASMS | No |
+| **3. Rules** | What needs care inside the scope | The configuration, and choices made during the run | Yes, by approving |
+
+Scope is checked before the rules and separately from them. The rules cannot hold it, because the first matching rule wins: an *allow* near the top would let through what a later rule was meant to keep out. A request refused by scope never becomes an approval card, and `check_rules` names the layer that refused.
+
+### Engagement scope
+
+```yaml
+scope:
+  targets:
+    - { origin: "https://shop.example", paths: ["^/portal/", "^/api/", "^/static/", "^/login$"] }
+    - { origin: "https://api.shop.example" }        # every path
+  exclude:
+    - { path: "^/api/payments/", reason: "The payment provider did not agree" }
+    - { path: "^/graphql$", operation: "^refund", reason: "Refunds go to the bank" }
+  signIn: [login.idp.example]
+  assets: [cdn.example]
+  unlistedAssets: refuse     # ask: a person may add asset hosts during the run
+  until: 2027-01-15T18:00:00Z
+```
+
+- `exclude` wins over `targets`. With `paths`, everything else on that origin is refused.
+- Paths are compared in every form a server may read them, as the rules do now. A request is in scope only if all forms are, and excluded if any form is.
+- An exclusion can also name a `method`, which is how an excluded Interaction from the model is written down.
+- An exclusion by operation names its path too. An opaque request to that path is refused, because it may contain the operation.
+- Scope holds during a sign-in and in a person's own window. The login page and its scripts must therefore be inside it, which `up` checks before it starts.
+- Every log entry and context file names the scope by a hash of its content, so a reader can tell under which scope an exchange was sent.
+
+Today `targets` stands at the top level, takes whole origins, and has no exclusions. The new form replaces it in C3, before any target that is not a local test application.
+
+### Exclusions from the model
+
+WASMS records scope as well. An [Engagement](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/engagements.md) lists what one test covers, and a Target Scope's `excludes` lists what is dangerous in any test. Neither can be the limit of what the constructor sends:
+
+- An Engagement selects Interactions. A route that nobody has mapped matches nothing, and those are the ones this tool looks for.
+- Without `inScope` rules an Engagement covers everything. That is right for measuring coverage and wrong as a limit.
+- A language model will write to the model. It could add a rule, change one or delete one.
+
+The constructor therefore takes only refusals from the model:
+
+| In WASMS | Here |
+| --- | --- |
+| `excludes` of a Target Scope | Refused, matched against the full URL |
+| `outOfScope` with `urlPattern` | Refused, matched against the full URL and against the path |
+| `outOfScope` with `groups` or references | Resolved with `scopeOf` from `@wasms/core` to the Interactions it covers. Requests that fit their method and path template, or their operation, are refused. |
+| `inScope` | Refuses nothing. It decides which untested cells the agent works on. |
+
+The exclusions are read once at startup, so an agent that edits the model during a run changes nothing. Between runs an exclusion could still disappear, and one that names a group does not reach routes that are not mapped yet. **Whatever the client ruled out belongs in the engagement scope.** An exclusion that cannot be translated stops the start and is named, so that it is not lost silently.
+
+### Host groups
 
 Each host falls into one of four groups:
 
 | Group | Treatment | Captured |
 | --- | --- | --- |
-| **Target** | The rules below apply | Yes |
+| **Target** | Scope, then the rules below | Yes |
 | **Assets** (CDNs, fonts) | `GET` for scripts, source maps, styles, fonts and images, without the State's credentials | Scripts and source maps only |
 | **Sign-in** (identity providers) | Open only while that State is signing in | No |
-| **Everything else** | Refused, and listed so a person can add the host | No |
+| **Everything else** | Refused, and listed, so that a person can see what is missing from the scope | No |
 
 The proxy recognises an asset request by `Sec-Fetch-Dest`, which a page cannot forge. `send_request` cannot reach asset hosts, and the constructor fetches source maps itself. An unlisted host on plain HTTP is refused, because the header is missing there.
 
-A page can put data into the address of an image, so an unlisted asset host is a way out for data. Local test applications allow unlisted hosts. Elsewhere the first page load lists the hosts it wanted, and the person accepts them on one card.
+A page can put data into the address of an image, so an unlisted asset host is a way out for data. Local test applications allow unlisted hosts. Elsewhere, with `unlistedAssets: ask`, the first page load lists the hosts it wanted and the person accepts them on one card.
 
-For target hosts, the first matching rule wins:
+### Rules
+
+For requests inside the scope, the first matching rule wins:
 
 ```yaml
 name: shopfront
-targets: ["http://127.0.0.1:8081"]
-signIn: []
-unlistedAssets: allow      # "ask" for anything but a test system
+scope:
+  targets: [{ origin: "http://127.0.0.1:8081" }]
+  unlistedAssets: allow    # "ask" or "refuse" for anything but a test system
 
 rules:
   - name: no identity changes
@@ -258,7 +329,7 @@ A request that matches `ask` is held for a few seconds in case the person is wat
 - **What an approval covers:** State, method, host, path, operation and body, with values. Fields that change on every request (CSRF tokens, idempotency keys, timestamps, signatures) are left out by name. Approving `role: editor` therefore does not approve `role: admin`.
 - **When nobody is there,** the run either carries on and leaves the request in the queue (the default), or pauses.
 
-The page groups similar requests into one card. The choices are *allow once*, *allow for this run*, *always allow* and *refuse*.
+The page groups similar requests into one card. The choices are *allow once*, *allow for this run*, *always allow* and *refuse*. None of them reaches beyond the scope. The Orchestrator checks an *always allow* rule against the engagement again before storing it, since the engagement may have changed.
 
 ## Working with a person
 
@@ -302,10 +373,11 @@ A wrong or expired code gets one more try. Only the person can ask for the messa
 
 ### Who has a State
 
-Two parties using one session interfere with each other: one signs out, uses up a CSRF token or changes data while the other is watching. Each State therefore has one owner at a time: the **agent**, a **person** or a **sign-in**.
+Two parties using one session interfere with each other: one signs out, uses up a CSRF token or changes data while the other is watching. Each State therefore has one owner at a time: the **agent**, a **person**, a **sign-in** or the **engine**, which borrows a session for a scan.
 
 - A person takes a State over from the web page. The agent's calls for it return `busy`, and it works with other States.
 - During a sign-in, all agent calls for that State are refused. Otherwise a misled agent could send requests while the rules for that State are relaxed.
+- While a session is [lent](#lending-a-session), the agent's calls for that State return `busy`.
 - When the person hands the State back, the constructor checks the session and tells the agent which requests the person made, since data may have changed.
 
 People should test with accounts of their own. Some applications allow one session per account, and an account's data changes under both testers. If an account is shared, the person takes the State over first.
@@ -373,9 +445,54 @@ Some applications send a token as a header and keep it in storage or only in mem
 
 Direct requests for one State run one at a time. If an application replaces the session cookie on every response with no grace period, a request from the page can still overtake a direct one. A resulting 401 is retried once after the session is checked, for reads only.
 
+### Secrets
+
+A State names its secret by a handle such as `shop/alice`, the form WASMS uses for `$secrets`. The constructor asks a **secret provider** for the value.
+
+| Provider | Used |
+| --- | --- |
+| `secrets.yaml` beside the configuration, readable only by its owner and outside the repository | Alone |
+| A loopback address with a token, both given in the configuration | Under the Orchestrator, which can put any vault behind it |
+
+- **Fetched when needed.** A form sign-in fetches its secret when it starts and drops it when it ends. A `static` or computed State needs its secret for each request, and keeps it in memory until the run stops. Today all secrets are read at startup.
+- **Checked early.** At startup the constructor asks only whether each handle exists, so a missing one shows before the run and not in the middle.
+- **Only what the configuration names.** The provider is asked only for handles that a State in the configuration lists. A computed sign-in follows a recipe from the model, which a language model may have written. That recipe can use only the secrets of its own State.
+- **Logged without the value:** the handle, the State and the time.
+
+### Lending a session
+
+`http-engine` cannot sign in through SSO, a second factor or a CAPTCHA. The constructor can, and lends it the session. The operator interface offers this. No MCP tool and no helper token can reach it, because a session is a credential.
+
+| Lent | From |
+| --- | --- |
+| Cookies of target hosts, with domain, path, expiry, `Secure`, `HttpOnly` and `SameSite` | The browser context |
+| Headers by origin, such as `Authorization` | The last value the browser sent. Headers other than `Authorization` are named in the State's `lend` setting, such as an anti-CSRF header. |
+| Chosen values from `localStorage` and `sessionStorage` | The page, by the names in `lend` |
+| The browser's `User-Agent`, and when the session was signed in and last checked | The constructor |
+
+Cookies of identity providers are never lent. They would open the person's other applications too.
+
+**One party uses a session at a time.** An application that replaces its cookie or refresh token on use would otherwise end one party's session whenever the other sent a request. The steps are:
+
+1. The Orchestrator asks to borrow Bob. If a person or a sign-in has the State, the answer is `busy`.
+2. The constructor lets the agent's running call finish, moves the State's pages to a blank page so that their scripts stop using the session, and makes the engine the owner. It returns the session with an id for the loan.
+3. The Orchestrator fills the engine's session slot. The engine's traffic does not pass through this proxy. It has its own scope check, generated from the same engagement.
+4. When the engine reports `slot_auth_expired`, the Orchestrator asks for a renewal. The constructor signs in again and returns the new session under the same loan. A State that needs a person raises a person request, and only that slot waits. Limits on codes still apply.
+5. The Orchestrator returns the State with the engine's current cookies and headers. The constructor accepts values for target hosts only, checks the session, and gives the State back to the agent. If no values come back or the check fails, the State has to sign in again.
+
+A loan runs out unless the Orchestrator renews it, so a crash does not hold the State. Each loan, renewal and return is logged without values.
+
+Where the client provides enough accounts, a State used only for scans is simpler. The agent never works as that State, and nothing has to be handed back and forth. Lending from a State the agent uses is for accounts that cannot be duplicated.
+
+**Before a real session is lent,** two open faults in the engine need fixing. With redirects turned on it follows them out of a job's scope ([#2](https://github.com/ryarmst/The-Orchestrator/issues/2)), and it keeps session values in plain text after a job ends ([#9](https://github.com/ryarmst/The-Orchestrator/issues/9)).
+
+Two limits remain. A session tied to a device or to the browser's TLS connection fails outside the browser, and the check after borrowing shows it. Whether the engine can report its current cookies has not been checked, and without that, a rotating session costs one new sign-in per loan.
+
+Form sign-in with codes is built, so lending those sessions does not wait for the person's own window. SSO and CAPTCHA do.
+
 ### What the agent can see
 
-Tools take the name of a secret and never return its value. The secrets file is readable only by its owner and stays out of the repository.
+Tools take the name of a State. None of them hands out a stored secret or a session.
 
 This does not keep test credentials from the model. WASMS stores evidence as captured ([ADR 0022](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/decisions/0022-evidence-redaction-optional.md)), so a recorded sign-in request contains the test password and any code, and `get_evidence` returns it. Use accounts made for testing. Traffic to identity providers is never captured, which keeps a person's own SSO password out.
 
@@ -385,21 +502,21 @@ A **lead** is something that may exist and has not been confirmed. Every way of 
 
 | Field | Holds |
 | --- | --- |
-| What | A route, operation, parameter, field, host, client-side route or message listener, with the method, path template and body fields if known |
+| What | A route, operation, parameter, field or client-side route, with the method, path template and body fields if known |
 | Where from | Script and position, response, document, source file, person or guess |
 | Which States | The States that received the script or response it came from |
 | Status | `open`, `confirmed`, `refuted`, `blocked` (by a rule, a missing person or the scope) or `skipped`, with the exchange or rule that decided it |
 
 **When a lead enters the model.** A lead with a method and a path can become an Interaction at once, with `origin: inferred` and no Observations. WASMS accepts this today and `matrix` shows it as `UNTESTED` for every State. That fits a `DELETE` in an administrator's script, which should be on the map and should not be sent. A bare path or a guess stays a lead until a request answers.
 
-A refused request says little about whether the route exists. A 403 or 401 confirms a route only if a made-up path beside it gets a different answer.
+A refused request says little about whether the route exists. A 403 or 401 confirms a route only if a made-up path beside it gets a different answer. `send_request` makes that comparison for a `GET` that names its lead. A success that is an HTML page confirms no request, since many single-page applications answer every path with one.
 
 ### Reading scripts
 
 1. **Collect.** Every script the browser loads is saved under the hash of its content, with its URL and the States that received it. Source maps and scripts that are named but not loaded are fetched through the proxy under the same rules.
-2. **Extract.** Code parses each script and finds requests, GraphQL documents, client-side routes, WebSocket messages, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
+2. **Extract.** Code parses each script and finds requests, GraphQL documents, client-side routes, WebSocket and event stream addresses, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
 3. **Interpret.** The agent gets the unresolved places as short excerpts, for example a request function whose base path comes from a variable. It never needs a whole bundle in its context.
-4. **Compare.** Fields that a script sends and no recorded request contains are leads for parameters. Functions that never ran show which parts of the interface to try next.
+4. **Compare.** Fields that a script sends and no recorded request contains are leads for parameters. Showing which functions never ran, as a hint at what to try next, is not built.
 
 Client-side facts go to the `client` block that a WASMS `document` Interface already has: routes, storage, message listeners, sinks and bundles.
 
@@ -429,7 +546,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 | `browser_*` | Navigate, go back, snapshot, click, type, fill a form, select, press a key, wait. Nine small tools on stable Playwright, each with a `state` argument. |
 | `send_request` | Sends one request as a State: method, URL, headers and body, or the output of `render_request` from `wasms mcp`, with its session values filled in |
 | `crawl` | Visits links as a State within a page limit, without a model |
-| `analyze` | Extracts leads from the collected scripts and responses, or from a given file |
+| `analyze` | Extracts leads from the collected scripts and responses. Files are for the command below only, so the agent cannot name one. |
 | `leads` | Lists, adds and settles leads |
 | `save_capture` | Writes the traffic since the last save to a HAR file and returns its path with a short summary |
 | `check_rules` | Says what the rules would do with a request, without sending it |
@@ -439,7 +556,7 @@ There are no tools for running code in a page, changing cookies or storage, or r
 Extraction also runs without a browser or an agent:
 
 ```bash
-wasms-constructor analyze capture.har --out leads.jsonl
+wasms-constructor analyze capture.har --out leads/
 ```
 
 Results are short. Page, script and response text is returned between randomly named markers and described as data, as `wasms mcp` does. This lowers the risk of planted instructions and does not remove it, so the rules above must hold even when the agent has been misled.
@@ -483,9 +600,13 @@ HAR has no place for WebSocket messages. The proxy writes them to the log at fir
 | `propose_changes` | L2, not started | Edit an application folder |
 | `ingest_capture`, `map_traffic`, the mapping checks | L3, not started | GraphQL and SOAP cannot be mapped from traffic without a script |
 | `gaps`, `record_gap`, how an Interaction was found | L4, not started | Leads stay in the run folder |
-| `@wasms/core` and `@wasms/materialize` as packages | Private, not published | Needed for computed sign-in only |
+| Engagements, `excludes` and `scopeOf` | Done | |
+| `@wasms/core` and `@wasms/materialize` as packages | Private, not published. **First in order,** because two parts here wait for it. | No computed sign-in. Exclusions by `groups` or references stop the start. |
+| Computation steps in Workflows ([ADR 0028](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/decisions/0028-computation-steps.md)) | Done in the model. WASMS does not run Workflows. | Computed sign-in here has to run them, for example to decode a token taken from a page |
 
 Building the constructor first is useful for REST applications. For the full loop, L3 is the part that matters most. Discovery beyond the crawl depends on L2, and would gain from moving `record_gap` forward from L4.
+
+Two rows are in no plan: State, sender and discovery method on import, and script bodies by hash. They change WASMS, so each needs [an issue on the Orchestrator's board](https://github.com/ryarmst/The-Orchestrator/blob/main/CONTRIBUTING.md) first.
 
 ## Phases
 
@@ -493,16 +614,36 @@ Building the constructor first is useful for REST applications. For the full loo
 | --- | --- | --- |
 | **C1 Reach** | Proxy, dialer and relay with rules and limits, browser contexts, form and static sign-in, State ownership, `browser_*`, `send_request`, `save_capture`, `status`, the log. Scripts, script positions and the context file are captured from the start, since they cannot be added to old captures. Codes are answered with a terminal command. `ask` means refuse. Local test applications only. | The nine kinds of request, WebRTC, a refused WebSocket message, an oversized body and a refused address are automated tests, and all are stopped. An agent maps shopfront and finds at least the 24 of 29 API items the December browser run found. |
 | **C2 Cover** | `crawl`, `analyze`, `leads`, computed sign-in, the agent guide | Signed ledgerline requests succeed. The share of the API items missed in December that `analyze` finds is measured. |
-| **C3 Oversee** | The operator interface and web page (approvals, person requests, pause, stop, log), the State's own window, saved sessions and the container setup | A test application that sends codes blocks only its own State while others continue. From inside the container, a direct request to the application, a proxy port and the operator interface all fail. **Required before any target that is not a local test application.** |
+| **C3 Oversee** | See the steps below. **Required before any target that is not a local test application.** | The tests listed below pass. |
 | **C4 Join** | The agent works through the WASMS suggestion queue. Optionally, the connection from the Burp extension for leads and codes. | A person suggests an Interaction from Burp. The agent adds it to the model, tries it as every other State, and the suggestion links to the result. |
 | **C5 Loop** | The full loop with WASMS L3 and L4 | An agent maps shopfront, bookhive and ledgerline from a URL and test accounts with no generator script and no person, scored against the December runs |
-| **Later** | Browser extension, SMS gateway, streamed sign-in, session export for `http-engine`, WebSocket evidence, unattended runs with a cheaper model for routine steps | |
+| **Later** | Browser extension, SMS gateway, streamed sign-in, WebSocket evidence, unattended runs with a cheaper model for routine steps | |
 
 **C1 on 2026-12-27:** everything it delivers is built, and the refusals in the first half of its exit test are automated in `test/fence.test.ts` and pass on both Chromium builds. The shopfront run is still to do, since that application was not available where C1 was built.
 
+**C3 in steps.** Each one is useful without the next.
+
+| Step | Delivers | Tested by |
+| --- | --- | --- |
+| 1. Scope | The separate scope check, exclusions from the model, the configuration on standard input | An *allow* rule placed first does not reach an excluded path, in any spelling. A model that names another host or drops its rules opens nothing. |
+| 2. Secrets | The provider interface, with the file as the first provider | No value is read before the State signs in. A recipe that names another State's secret is refused. |
+| 3. Operator interface | Approvals, person requests, pause, stop and log, with the web page | A test application that sends codes blocks only its own State while others continue. |
+| 4. Lending | Borrow, renew and return, for form sign-in | A small stand-in for the engine uses a session whose cookie changes on every response, lets it expire, gets a new one and returns it. The agent and helper tokens cannot borrow. |
+| 5. The person's window | SSO, push approval and CAPTCHA, and lending those sessions | A person signs in through a test identity provider, and its cookies are not lent. |
+| 6. Container | The setup that closes other routes for the agent | From inside, a direct request to the application, a proxy port and the operator interface all fail. |
+
+Steps 1 and 2 come first because the later ones build on the configuration. If most target applications use SSO, step 5 moves ahead of step 4. The exit test of #18, a real scan that survives an expired browser session, needs the Orchestrator and the engine and is run there.
+
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-Before C2, one check is cheap: look for the API items the December runs missed in the scripts of those three applications. If few are there, `analyze` can wait.
+**C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
+
+| Front end | Requests written plainly in the bundle | Found with method and path |
+| --- | --- | --- |
+| Flowise | 225 | 222 |
+| n8n | 529 | 517 |
+
+The count of plain requests comes from a text search, so it leaves out what only following the code can find. On Verdaccio 6.11.6, run locally with no packages in it, a crawl saw 1 API request and `analyze` found 13 and 10 client-side routes. The December measurement is still worth doing, since these front ends were also used to tune the extractor.
 
 ## Risks
 
@@ -515,6 +656,9 @@ Before C2, one check is cheap: look for the API items the December runs missed i
 | The person and the agent disturb each other | One owner per State, separate accounts, a summary at hand-back |
 | Tampered requests from a person enter the model | Only selected exchanges are suggested, and modified ones are marked |
 | The model misses what a person saw and did not suggest | Leads and untested cells show the gaps. WASMS M8 has an optional background capture for later. |
+| The scope here, in WASMS and in the engine drift apart | One engagement scope generates the constructor's and the engine's. WASMS only takes away. |
+| The agent edits the model to reach more | Only refusals are taken from the model, once at startup. Client limits are kept in the engagement scope. |
+| A lent session is used by two parties, or lost with a crash | One owner per State, and a loan that runs out |
 | Saved sessions are stolen from the run folder | Owner-only file permissions, test accounts, deletion at the end of the engagement |
 | Writes damage test data | Write limit, rules on body fields, a list of writes at the end |
 | Scripts yield many leads that lead nowhere | Leads stay out of the model until they have a method and path, and following them has its own limit |
@@ -522,13 +666,25 @@ Before C2, one check is cheap: look for the API items the December runs missed i
 
 ## Decisions needed
 
-1. **Where will the person be when signing in through SSO?** At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.*
+1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.*
 2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
 3. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
-4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm before C2.* C1 does not need them. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
+4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm now.* Computed sign-in and exclusions by group wait for them, and the Orchestrator needs them too if it is written in TypeScript. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
 5. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
-## Changes in this revision
+## Changes
+
+### 2026-12-28
+
+| Change | Reason |
+| --- | --- |
+| The engagement scope is the limit and belongs to the Orchestrator, or to `engagement.yaml` without one. WASMS can only narrow it. | Three projects define scope (#19). WASMS gained an Engagement type, which selects mapped Interactions and can be edited by a model. |
+| Scope is its own check, with paths, exclusions and an end date | An early *allow* rule could override a limit written as a rule |
+| Secrets come from a provider when they are needed | #19 and Gemini's comment on it. Limiting recipes to their State's own secrets is new here. |
+| Session export moves from "Later" to C3, as a loan | #18. The return of the session, the rule on identity providers' cookies and the expiry of a loan are new here. |
+| C3 is split into six steps | It grew |
+
+### 2026-12-27
 
 The [previous version](https://github.com/ryarmst/wasms-constructor/blob/76aea85ab1abe04694032fc8900f7808514e3379/docs/design.md#changes-from-the-first-draft) lists what changed from the first draft.
 
@@ -543,7 +699,7 @@ The [previous version](https://github.com/ryarmst/wasms-constructor/blob/76aea85
 | Finding | Outcome |
 | --- | --- |
 | 1 Operator interface, 2 agent and executor roles, 4 rule changes as events | Adopted. The interface is not frozen before the orchestrator exists. |
-| 3 Session export for `http-engine` | Later, since the orchestrator that would pass it on does not exist yet |
+| 3 Session export for `http-engine` | Put off at first, and in C3 since 2026-12-28 |
 | 5 HAR handoff and shared metadata | Files can be fetched over the interface. The metadata sits beside the HAR entry, because fields inside it change its WASMS hash. |
 | 6 Calls during sign-in, 7 proxy ports unreachable from the container | Adopted |
 | 8 Traffic outside the proxy | WebRTC confirmed and closed with two other flags, one for each Chromium build. The suggested resolver rule did not stop it. DNS prefetching never fired in the test, with or without the proxy, so it is still open. |

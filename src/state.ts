@@ -18,6 +18,8 @@ export class StateSession {
   /** The tool that is running, recorded as how its requests were found. */
   how = "page";
   call: string | undefined;
+  /** Set during a crawl: nothing but reads gets out. */
+  readOnly = false;
   /** Values the running sign-in submits. A request that carries one is part of the sign-in. */
   signInValues: string[] = [];
   /** The latest Authorization header the browser sent, by origin. */

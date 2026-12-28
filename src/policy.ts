@@ -30,6 +30,9 @@ export class Policy {
   private recent: number[] = [];
   private readonly targets: Array<{ host: string; port: number; secure: boolean }>;
 
+  /** Called for each refused request. */
+  onRefuse: (refusal: Omit<Refusal, "at">, operations: string[]) => void = () => {};
+
   constructor(
     readonly config: Config,
     private readonly recorder: Recorder,
@@ -82,7 +85,7 @@ export class Policy {
     return undefined;
   }
 
-  refuse(refusal: Omit<Refusal, "at">, group: Group) {
+  refuse(refusal: Omit<Refusal, "at">, group: Group, operations: string[] = []) {
     this.refusals.push({ ...refusal, at: Date.now() });
     if (this.refusals.length > 500) this.refusals.shift();
     if (group === "other") {
@@ -90,6 +93,7 @@ export class Policy {
       this.refusedHosts.set(host, (this.refusedHosts.get(host) ?? 0) + 1);
     }
     this.recorder.log("refused", { ...refusal, group });
+    if (group === "target" && refusal.method !== "MESSAGE") this.onRefuse(refusal, operations);
   }
 }
 

@@ -40,7 +40,7 @@ const page = (body: string) => `<!doctype html><html><head><meta charset="utf-8"
 const USERS: Record<string, { password: string; code?: boolean }> = { alice: { password: "alice pässword&1" }, carol: { password: "carol-pw-9", code: true } };
 
 /** A small shop with sessions, a second factor, a WebSocket and an event stream. It records whatever reaches it. */
-export async function testServer(): Promise<TestServer> {
+export async function testServer(more: Record<string, [status: number, type: string, body: string]> = {}): Promise<TestServer> {
   const hits: Hit[] = [];
   const messages: string[] = [];
   const sessions = new Map<string, { user: string; waiting: boolean }>();
@@ -58,6 +58,7 @@ export async function testServer(): Promise<TestServer> {
       const user = session && !session.waiting ? session.user : undefined;
       const send = (status: number, type: string, text: string, more: Record<string, string> = {}) => void response.writeHead(status, { "content-type": type, ...more }).end(text);
       const json = (status: number, value: unknown) => send(status, "application/json", JSON.stringify(value));
+      if (more[path]) return send(...more[path]);
       if (path === "/redirect") return send(302, "text/plain", "", { location: new URL(url, "http://x").searchParams.get("to")! });
       if (path === "/worker.js") return send(200, "text/javascript", "onmessage = (e) => fetch(e.data.url, { method: e.data.method }).then((r) => postMessage(r.status), () => postMessage('failed'))");
       if (path === "/sw.js")

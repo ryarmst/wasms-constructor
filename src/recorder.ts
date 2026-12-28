@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Headers = Array<{ name: string; value: string }>;
@@ -39,7 +39,10 @@ export class Recorder {
   private readonly initiators = new Map<string, Initiator[]>();
   private saves: number;
   /** One line for each finished exchange, for telling the agent what its action caused. */
-  readonly recent: Array<{ state: string; at: number; line: string }> = [];
+  readonly recent: Array<{ state: string; at: number; line: string; isPage: boolean }> = [];
+
+  /** Called for each finished exchange. */
+  onExchange: (e: Exchange) => void = () => {};
 
   constructor(readonly folder: string) {
     for (const dir of [folder, join(folder, "scripts")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -60,9 +63,10 @@ export class Recorder {
     if (!exchange) return;
     this.pending.delete(id);
     this.finished.push({ ...exchange, response });
+    this.onExchange({ ...exchange, response });
     if (!/^(script|style|image|font)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest"))) {
       const url = new URL(exchange.url);
-      this.recent.push({ state: exchange.state, at: exchange.started, line: `${exchange.method} ${url.pathname}${url.search} ${response.status}` });
+      this.recent.push({ state: exchange.state, at: exchange.started, line: `${exchange.method} ${url.pathname}${url.search} ${response.status}`, isPage: /^(document|iframe|frame)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest")) });
       if (this.recent.length > 500) this.recent.shift();
     }
   }
@@ -83,6 +87,32 @@ export class Recorder {
     const file = join(this.folder, "scripts", `${hash}.js`);
     if (!existsSync(file)) writeFileSync(file, body, { mode: 0o600 });
     appendFileSync(join(this.folder, "scripts", "index.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), hash: `sha256:${hash}`, url, state, size: body.length })}\n`, { mode: 0o600 });
+  }
+
+  /** Every script by address, with the States that received it. The latest content counts. */
+  scriptIndex(): Array<{ url: string; hash: string; states: string[] }> {
+    const file = join(this.folder, "scripts", "index.jsonl");
+    const scripts = new Map<string, { url: string; hash: string; states: string[] }>();
+    if (existsSync(file))
+      for (const line of readFileSync(file, "utf8").split("\n")) {
+        if (!line) continue;
+        const { url, hash, state } = JSON.parse(line) as { url: string; hash: string; state: string };
+        scripts.set(url, { url, hash, states: [...new Set([...(scripts.get(url)?.states ?? []), state])] });
+      }
+    return [...scripts.values()];
+  }
+
+  scriptFile(hash: string, extension: "js" | "map") {
+    return join(this.folder, "scripts", `${hash.replace("sha256:", "")}.${extension}`);
+  }
+
+  /** Everything recorded in this folder, saved or not. */
+  exchanges(): Exchange[] {
+    const saved = readdirSync(this.folder).filter((f) => f.endsWith(".har")).sort().flatMap((f) => {
+      const context = readFileSync(join(this.folder, f.replace(/\.har$/, ".context.jsonl")), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id: string; state: string; by: string; how: string });
+      return readHar(readFileSync(join(this.folder, f), "utf8")).map((e) => ({ ...e, ...context[Number(e.id)]! }));
+    });
+    return [...saved, ...this.finished];
   }
 
   unsaved(state?: string): { finished: number; open: number } {
@@ -121,6 +151,29 @@ export class Recorder {
     return { resource: found!.type, ...(found!.frames.length ? { script: found!.frames } : {}) };
   }
 }
+
+/** The exchanges of a HAR file, from here or from another tool. */
+export function readHar(text: string): Exchange[] {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const entries: any[] = JSON.parse(text)?.log?.entries;
+  if (!Array.isArray(entries)) throw new Error("this is not a HAR file");
+  return entries.flatMap((e, i) => {
+    if (!/^https?:/.test(e?.request?.url)) return [];
+    const { postData } = e.request;
+    const content = e.response?.content ?? {};
+    const started = Date.parse(e.startedDateTime) || 0;
+    return {
+      id: String(i), state: "", by: "", how: "", started,
+      method: String(e.request.method).toUpperCase(),
+      url: e.request.url,
+      requestHeaders: e.request.headers ?? [],
+      ...(typeof postData?.text === "string" ? { requestBody: Buffer.from(postData.text, postData.encoding === "base64" ? "base64" : "utf8") } : {}),
+      response: { status: Number(e.response?.status) || 0, statusText: "", headers: [...(e.response?.headers ?? []), ...(content.mimeType ? [{ name: "content-type", value: content.mimeType }] : [])], ended: started, ...(typeof content.text === "string" ? { body: Buffer.from(content.text, content.encoding === "base64" ? "base64" : "utf8") } : {}) },
+    };
+  });
+}
+
+export const typeOf = (e: Exchange) => headerValue(e.response?.headers ?? [], "content-type");
 
 function harEntry(e: Exchange) {
   const response = e.response!;

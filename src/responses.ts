@@ -1,0 +1,148 @@
+// Finds leads in what an application answered. Works offline.
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import { parse as parseYaml } from "yaml";
+import { generalise, type NewLead } from "./leads.js";
+
+type Element = DefaultTreeAdapterTypes.Element;
+type Found = Omit<NewLead, "from" | "states"> & { how: "response" | "document" };
+
+const METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
+const STATIC = /\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|mp[34]|webm)$/i;
+
+export interface Links {
+  /** Addresses that a click would open. */
+  links: string[];
+  forms: Array<{ method: string; url: string; fields: string[] }>;
+}
+
+export function readHtml(html: string, base: string): Links {
+  const out: Links = { links: [], forms: [] };
+  const attribute = (e: Element, name: string) => e.attrs.find((a) => a.name === name)?.value;
+  const resolve = (href: string | undefined) => {
+    try {
+      const url = new URL(href ?? "", base);
+      url.hash = "";
+      return /^https?:$/.test(url.protocol) ? url.href : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // A stack, because a page can nest its elements as deeply as it likes.
+  const stack: Array<{ node: DefaultTreeAdapterTypes.Node; form?: Links["forms"][number] }> = [{ node: parse(html) }];
+  while (stack.length) {
+    const { node, form: outer } = stack.pop()!;
+    let form = outer;
+    if ("tagName" in node) {
+      const { tagName } = node;
+      if (tagName === "base" && attribute(node, "href")) base = resolve(attribute(node, "href")) ?? base;
+      if ((tagName === "a" || tagName === "area") && attribute(node, "href")) out.links.push(resolve(attribute(node, "href")) ?? "");
+      if ((tagName === "iframe" || tagName === "frame") && attribute(node, "src")) out.links.push(resolve(attribute(node, "src")) ?? "");
+      if (tagName === "form") out.forms.push((form = { method: (attribute(node, "method") ?? "get").toUpperCase(), url: resolve(attribute(node, "action")) ?? base, fields: [] }));
+      if (form && /^(input|select|textarea|button)$/.test(tagName) && attribute(node, "name")) form.fields.push(attribute(node, "name")!);
+    }
+    const below = "childNodes" in node ? node.childNodes : [];
+    for (let i = below.length - 1; i >= 0; i--) stack.push({ node: below[i]!, ...(form ? { form } : {}) });
+  }
+  out.links = [...new Set(out.links.filter(Boolean))];
+  return out;
+}
+
+const page = (url: string, how: Found["how"]): Found => {
+  const u = new URL(url);
+  return { kind: "page", method: "GET", url: `${u.origin}${generalise(u.pathname)}`, example: url, query: [...new Set(u.searchParams.keys())], how };
+};
+
+interface OpenApi {
+  servers?: Array<{ url?: string }>;
+  basePath?: string;
+  paths?: Record<string, Record<string, unknown>>;
+}
+
+function openApi(doc: OpenApi, base: string): Found[] {
+  const server = new URL(doc.servers?.[0]?.url ?? doc.basePath ?? "/", base).href.replace(/\/$/, "");
+  const ref = (x: unknown): Record<string, unknown> => {
+    const target = (x as { $ref?: unknown })?.$ref;
+    if (typeof target !== "string" || !target.startsWith("#/")) return (x ?? {}) as Record<string, unknown>;
+    return (target.slice(2).split("/").reduce<unknown>((o, k) => (o as Record<string, unknown>)?.[k.replace(/~1/g, "/").replace(/~0/g, "~")], doc) ?? {}) as Record<string, unknown>;
+  };
+  return Object.entries(doc.paths ?? {}).flatMap(([path, item]) =>
+    Object.entries(item ?? {}).filter(([m]) => METHODS.has(m)).map(([method, o]): Found => {
+      const operation = o as { parameters?: unknown[]; requestBody?: unknown };
+      const parameters = [...((item.parameters as unknown[]) ?? []), ...(operation.parameters ?? [])].map(ref);
+      const content = Object.values((ref(operation.requestBody).content as Record<string, { schema?: unknown }>) ?? {})[0];
+      const schema = ref(content?.schema ?? parameters.find((p) => p.in === "body")?.schema);
+      return {
+        kind: "request",
+        method: method.toUpperCase(),
+        url: server + path,
+        query: parameters.filter((p) => p.in === "query").map((p) => String(p.name)),
+        body: [...Object.keys((schema.properties as object) ?? {}), ...parameters.filter((p) => p.in === "formData").map((p) => String(p.name))],
+        how: "document",
+      };
+    }),
+  );
+}
+
+function introspection(schema: { types?: Array<{ name: string; fields?: Array<{ name: string }> }>; queryType?: { name: string }; mutationType?: { name: string } }, url: string): Found[] {
+  return (["queryType", "mutationType"] as const).flatMap((t) => (schema.types?.find((x) => x.name === schema[t]?.name)?.fields ?? []).map((f): Found => ({ kind: "operation", method: "POST", url, operation: f.name, how: "document" })));
+}
+
+/** Strings in a JSON answer that are addresses. */
+function jsonPaths(value: unknown, base: string): string[] {
+  const found: string[] = [];
+  const stack = [value];
+  while (stack.length && found.length < 200) {
+    const v = stack.pop();
+    if (typeof v === "string") {
+      if (v.length < 500 && (/^\/[A-Za-z][\w.~-]*(\/[\w.~%-]+)+(\?\S*)?$/.test(v) || /^https?:\/\/\S+$/.test(v))) found.push(new URL(v, base).href);
+    } else if (v && typeof v === "object") stack.push(...Object.values(v));
+  }
+  return found;
+}
+
+export function readResponse(url: string, type: string, text: string, isTarget: (url: URL) => boolean): Found[] {
+  const inScope = (href: string) => {
+    try {
+      const u = new URL(href);
+      return isTarget(u) && !STATIC.test(u.pathname);
+    } catch {
+      return false;
+    }
+  };
+  const { pathname, origin } = new URL(url);
+  if (/html/i.test(type)) {
+    const { links, forms } = readHtml(text, url);
+    return [
+      ...links.filter(inScope).map((l) => page(l, "response")),
+      ...forms.filter((f) => inScope(f.url)).map((f): Found => {
+        const u = new URL(f.url);
+        const method = f.method === "POST" ? "POST" : "GET";
+        return { kind: "request", method, url: `${u.origin}${generalise(u.pathname)}`, ...(method === "GET" ? { query: f.fields } : { body: f.fields }), how: "response" };
+      }),
+    ];
+  }
+  if (pathname === "/robots.txt" && /text\/plain/i.test(type)) return [...text.matchAll(/^\s*(?:dis)?allow:\s*(\/[^\s*$#]*)/gim)].map((m) => new URL(m[1]!, origin).href).filter((h) => inScope(h) && new URL(h).pathname !== "/").map((h) => page(h, "document"));
+  if (/xml/i.test(type) || /^\s*<\?xml/.test(text)) {
+    if (/<(\w+:)?definitions\b/.test(text)) {
+      const address = /<(?:\w+:)?address\b[^>]*\blocation="([^"]+)"/.exec(text)?.[1] ?? url;
+      const operations = new Set([...text.matchAll(/<(?:\w+:)?operation\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]!));
+      return inScope(address) ? [...operations].map((o): Found => ({ kind: "operation", method: "POST", url: address, operation: o, how: "document", note: "SOAP operation" })) : [];
+    }
+    return [...text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]!.replace(/&amp;/g, "&")).filter(inScope).slice(0, 500).map((h) => page(h, "document"));
+  }
+  if (!/json|yaml/i.test(type) || text.length > 10_000_000) return [];
+  let value: unknown;
+  try {
+    value = /yaml/i.test(type) ? parseYaml(text, { maxAliasCount: 100 }) : JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!value || typeof value !== "object") return [];
+  const doc = value as OpenApi & { openapi?: unknown; swagger?: unknown; data?: { __schema?: object } };
+  if ((doc.openapi || doc.swagger) && doc.paths) return openApi(doc, url).filter((f) => inScope(f.url.replace(/[{}]/g, "")));
+  if (doc.data?.__schema) return introspection(doc.data.__schema, url);
+  return jsonPaths(value, url).filter(inScope).map((h) => {
+    const u = new URL(h);
+    return { kind: "path", url: `${u.origin}${generalise(u.pathname)}`, example: h, how: "response" };
+  });
+}
