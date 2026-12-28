@@ -963,7 +963,7 @@ export class Constructor {
       .catch((err: Error) => this.recorder.log("person-answer-unused", { id: raised.request.id, why: /page changed/.test(err.message) ? err.message : "the field could not be filled in" }))
       .then(async () => {
         await runtime.opening?.catch(() => {});
-        if (session.window) return this.returnState(runtime);
+        if (session.window || runtime.returning) return this.returnState(runtime);
         session.release();
         this.people.changed();
       })
