@@ -1,14 +1,18 @@
 #!/usr/bin/env node
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { addressKind } from "./address.js";
+import { agentFolder, openForAgent } from "./agent.js";
 import { analyze, type KnownScript } from "./analysis.js";
 import type { Approval } from "./approvals.js";
 import { ConfigError, loadConfig, parseConfig, withRule } from "./config.js";
 import { Constructor } from "./constructor.js";
+import { containerArgs, IMAGE } from "./container.js";
 import { listen } from "./http.js";
 import { Leads } from "./leads.js";
 import { exclusionsOf } from "./model.js";
@@ -18,17 +22,20 @@ import { isScript, readHar, typeOf } from "./recorder.js";
 import { FileSecrets } from "./secrets.js";
 
 const USAGE = `Usage:
-  wasms-constructor up <engagement.yaml> [--port 4747] [--show-browser] [--model <folder> [--engagement <name>]]
+  wasms-constructor up <engagement.yaml> [--port 4747] [--show-browser] [--model <folder> [--engagement <name>]] [--wasms <store>]
+  wasms-constructor agent <engagement.yaml> [--work <folder>] [--env <NAME>]... [--image <name>] [-- <command>...]
   wasms-constructor requests <engagement.yaml>                   what waits for a person
   wasms-constructor analyze <capture.har> --out <folder>         finds leads in a recording, without sending anything
   wasms-constructor answer <engagement.yaml> <id> [--refuse]     the code is read from the terminal
   wasms-constructor approve <engagement.yaml> <id> [--for-run | --always | --refuse]
 
 A State with "signIn: person", or one that a person takes over on the web page, opens a browser window on this machine's display.
+agent starts a harness in a container without a network, from which only the MCP servers and the hosts under "agent" can be reached.
+--wasms lets that agent read a WASMS store. --work gives it a folder of yours, --env passes on a variable such as an API key.
 --port must be the same for up, requests, answer and approve.
 --model takes what a WASMS application folder leaves out, and never adds to the scope.
 With - in place of the file, up reads the engagement from standard input and keeps its runs in the current folder.
-requests, answer and approve also take that run folder, runs/<name>, in place of the file.
+agent, requests, answer and approve also take that run folder, runs/<name>, in place of the file.
 --run-dir uses another run folder. With --json, up prints one line of JSON when it is ready, and everything else to standard error.`;
 
 const folderOf = (file: string, name: string) => join(dirname(resolve(file)), "runs", name);
@@ -47,13 +54,14 @@ interface UpOptions {
   runDir?: string | undefined;
   model?: string | undefined;
   engagement?: string | undefined;
+  wasms?: string | undefined;
 }
 
 function describeApproval(a: Pick<Approval, "id" | "state" | "method" | "url" | "rule" | "operations" | "headers" | "body" | "hidden" | "always">): string {
   return `[${a.id}] ${a.state} wants to send ${a.method} ${plain(a.url)}${a.operations.length ? ` (${plain(a.operations.join(", "))})` : ""}\n  Held back by: ${plain(a.rule)}${a.headers.length ? `\n  Headers: ${plain(a.headers.join(", "))}` : ""}${a.body ? `\n  Body: ${plain(a.body)}` : ""}${a.hidden ? `\n  ${a.hidden} more bytes are not shown` : ""}${a.always ? `\n  --always adds this rule, for every State, query and body: ${plain(JSON.stringify(a.always.match))}` : ""}`;
 }
 
-async function up(file: string, { port, showBrowser, json, runDir, model, engagement }: UpOptions) {
+async function up(file: string, { port, showBrowser, json, runDir, model, engagement, wasms }: UpOptions) {
   const say = json ? console.error : console.log;
   const config = await loadConfig(file);
   const secrets = new FileSecrets(resolve(dirname(file), config.secretsFile));
@@ -80,9 +88,14 @@ async function up(file: string, { port, showBrowser, json, runDir, model, engage
     await c.stop();
     throw err;
   });
+  const agent = config.agent || wasms !== undefined ? await openForAgent(c, { store: wasms }).catch(async (err) => {
+    await http.close();
+    await c.stop();
+    throw err;
+  }) : undefined;
   // Before the text that offers Ctrl+C, or an early one would end the process without saving.
   process.once("SIGINT", stop).once("SIGTERM", stop);
-  if (json) console.log(JSON.stringify({ ready: true, name: config.name, port: http.port, folder: c.folder, tokens: join(c.folder, "tokens.json"), scope: c.policy.scope.hash }));
+  if (json) console.log(JSON.stringify({ ready: true, name: config.name, port: http.port, folder: c.folder, ...(agent ? { agent: agent.folder } : {}), tokens: join(c.folder, "tokens.json"), scope: c.policy.scope.hash }));
   else say(`${config.name}: ${targets.join(", ")}
 Run folder: ${c.folder}
 
@@ -91,9 +104,10 @@ Watch, approve and answer here. Keep this address from the agent:
 
 Add it to a harness with:
   claude mcp add --transport http constructor http://127.0.0.1:${http.port}/mcp --header "Authorization: Bearer ${c.tokens.agent}"
-
+${agent ? `\nOr start one in the container, where it cannot go around the rules:\n  wasms-constructor agent ${name}\n` : ""}
 Stop with Ctrl+C. Traffic that is not saved yet is saved then.`);
   await stopped;
+  await agent?.close();
   await http.close();
   await c.stop();
   for (const s of c.recorder.save()) say(`Saved ${s.entries} exchanges of ${s.state}: ${s.har}`);
@@ -127,8 +141,28 @@ async function readSecret(prompt: string): Promise<string> {
   return line.trim();
 }
 
+/** Starts a harness in the container, and ends as it does. */
+async function agent(file: string, { runDir, ...options }: { runDir?: string | undefined; work?: string | undefined; env: string[]; image?: string | undefined; command: string[] }) {
+  const isFolder = statSync(file).isDirectory();
+  const config = isFolder ? undefined : parseConfig(readFileSync(file, "utf8"), file);
+  const folder = runDir ? resolve(runDir) : config ? folderOf(file, config.name) : resolve(file);
+  const sockets = agentFolder(folder);
+  if (!existsSync(join(sockets, "constructor.sock"))) throw new ConfigError(`${folder}: nothing is open for an agent here. Start it with \`wasms-constructor up\`, and with "agent" in the engagement.`);
+  const args = containerArgs({ ...options, agent: sockets, keepOut: [folder, ...(config ? [resolve(file), resolve(dirname(file), config.secretsFile)] : [])], terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY) });
+  const image = options.image ?? IMAGE;
+  const found = spawnSync("docker", ["image", "inspect", image], { encoding: "utf8" });
+  if (found.error) throw new ConfigError("docker could not be started");
+  if (found.status) throw new ConfigError(/no such image/i.test(found.stderr) ? `there is no image ${image}.${options.image ? "" : ` Build it with: docker build -t ${IMAGE} ${fileURLToPath(new URL("../container", import.meta.url))}`}` : found.stderr.trim());
+  const child = spawn("docker", args, { stdio: "inherit" });
+  // Docker passes them on to the container.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
+  process.exitCode = await new Promise<number>((done, fail) => child.on("exit", (code) => done(code ?? 1)).on("error", () => fail(new ConfigError("docker could not be started"))));
+}
+
+const folderIn = (file: string) => (statSync(file).isDirectory() ? file : folderOf(file, parseConfig(readFileSync(file, "utf8"), file).name));
+
 async function operator(file: string, port: number, path: string, body?: unknown): Promise<unknown> {
-  const folder = statSync(file).isDirectory() ? file : folderOf(file, parseConfig(readFileSync(file, "utf8"), file).name);
+  const folder = folderIn(file);
   const tokens = join(folder, "tokens.json");
   if (!existsSync(tokens)) throw new ConfigError(`${folder}: no run was started here`);
   const { operator } = JSON.parse(readFileSync(tokens, "utf8")) as { operator: string };
@@ -141,7 +175,10 @@ async function operator(file: string, port: number, path: string, body?: unknown
 }
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, model: { type: "string" }, engagement: { type: "string" }, json: { type: "boolean", default: false }, "run-dir": { type: "string" }, "for-run": { type: "boolean", default: false }, always: { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
+  // What comes after -- belongs to the harness, options and all.
+  const given = process.argv.slice(2);
+  const end = given.includes("--") ? given.indexOf("--") : given.length;
+  const { values, positionals } = parseArgs({ args: given.slice(0, end), allowPositionals: true, options: { wasms: { type: "string" }, work: { type: "string" }, env: { type: "string", multiple: true, default: [] }, image: { type: "string" }, port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, model: { type: "string" }, engagement: { type: "string" }, json: { type: "boolean", default: false }, "run-dir": { type: "string" }, "for-run": { type: "boolean", default: false }, always: { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
   const [command, file, id] = positionals;
   const port = Number(values.port);
   if (values.help || !command || !file || !Number.isInteger(port)) {
@@ -149,7 +186,8 @@ async function main() {
     process.exitCode = values.help ? 0 : 2;
     return;
   }
-  if (command === "up") return up(file, { port, showBrowser: values["show-browser"]!, json: values.json!, runDir: values["run-dir"], model: values.model, engagement: values.engagement });
+  if (command === "up") return up(file, { port, showBrowser: values["show-browser"]!, json: values.json!, runDir: values["run-dir"], model: values.model, engagement: values.engagement, wasms: values.wasms });
+  if (command === "agent") return agent(file, { runDir: values["run-dir"], work: values.work, env: values.env!, image: values.image, command: given.slice(end + 1) });
   if (command === "analyze" && values.out) return analyzeFile(file, values.out);
   if (command === "requests") {
     const people = (await operator(file, port, "/requests")) as PersonRequest[];
