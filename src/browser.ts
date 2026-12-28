@@ -1,7 +1,14 @@
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
 import type { Recorder } from "./recorder.js";
 
 export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+export interface StoredValue {
+  origin: string;
+  area: "local" | "session";
+  name: string;
+  value: string;
+}
 
 const ARGS = [
   // Without these, WebRTC sends UDP past the proxy. The headless shell obeys only the first, full Chromium only the second.
@@ -61,6 +68,50 @@ export class StateBrowser {
   /** What happened beside the page since the last call: dialogs and new windows. */
   takeMessages(): string[] {
     return this.messages.splice(0);
+  }
+
+  /** What the open tabs hold in sessionStorage under these names. */
+  async sessionValues(origins: string[], names: string[]): Promise<StoredValue[]> {
+    const found = new Map<string, StoredValue>();
+    if (names.length)
+      for (const page of this.context.pages()) {
+        const origin = URL.canParse(page.url()) ? new URL(page.url()).origin : "";
+        if (!origins.includes(origin)) continue;
+        const values = await page.evaluate((names) => names.map((n) => [n, sessionStorage.getItem(n)] as const), names);
+        for (const [name, value] of values) if (value !== null) found.set(`${origin} ${name}`, { origin, area: "session", name, value });
+      }
+    return [...found.values()];
+  }
+
+  /** Ends the scripts of all pages. One empty tab stays, with its sessionStorage. */
+  async blank() {
+    const page = await this.page();
+    for (const other of this.context.pages()) if (other !== page) await other.close();
+    this.current = page;
+    await page.goto("about:blank");
+  }
+
+  /** Sets values in the storage of origins, without a request to them. */
+  async putStorage(values: StoredValue[]) {
+    if (!values.length) return;
+    const page = await this.page();
+    const empty = (route: Route) => route.fulfill({ contentType: "text/html", body: "" });
+    await page.route("**/*", empty);
+    try {
+      for (const [origin, own] of Map.groupBy(values, (v) => v.origin)) {
+        await page.goto(`${origin}/`);
+        await page.evaluate((own) => {
+          for (const { area, name, value } of own) (area === "local" ? localStorage : sessionStorage).setItem(name, value);
+        }, own);
+      }
+      await page.goto("about:blank");
+    } finally {
+      await page.unroute("**/*", empty);
+    }
+  }
+
+  async userAgent(): Promise<string> {
+    return (await this.page()).evaluate(() => navigator.userAgent);
   }
 
   private readonly watched = new WeakMap<Page, Promise<void>>();

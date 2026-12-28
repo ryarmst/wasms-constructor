@@ -133,6 +133,8 @@ const lines = (container, texts) => sync(container, texts.map((text, i) => ({ te
 
 function stateRow(s) {
   const row = make("tr", {}, make("td", { text: s.name }), make("td"), make("td"), make("td"), make("td", {}, s.signIn === "form" && button("Sign in", () => act("/sign-in", { state: s.name }))));
+  const back = button("Take back", () => confirm(`Take ${s.name} back? The scan is not told, and the State has to sign in again.`) && act("/loans/return", { id: back.dataset.loan, drop: true }), "back danger");
+  row.lastChild.append(back);
   return row;
 }
 
@@ -140,7 +142,7 @@ let current;
 function render(s) {
   current = s;
   $("name").textContent = show(s.name);
-  $("status").textContent = s.paused ? "Paused: nothing is sent" : "Running";
+  $("status").textContent = s.paused ? (s.loans.length ? "Paused: nothing is sent from here. Scans go on." : "Paused: nothing is sent") : "Running";
   $("status").className = s.paused ? "bad" : "";
   $("pause").textContent = s.paused ? "Resume" : "Pause";
   $("pause").hidden = $("stop").hidden = $("main").hidden = false;
@@ -158,10 +160,14 @@ function render(s) {
 
   sync($("states"), s.states, (x) => x.name, stateRow, (e, x) => {
     const [, owner, session, unsaved] = e.children;
-    owner.textContent = x.owner;
+    const loan = s.loans.find((l) => l.state === x.name);
+    owner.textContent = loan ? show(`a scan${loan.for ? ` (${loan.for})` : ""} until ${new Date(loan.expires).toLocaleTimeString()}${loan.status === "waiting" ? ", signing in" : ""}`) : x.owner;
+    const back = e.querySelector(".back");
+    back.hidden = !loan;
+    if (loan) back.dataset.loan = loan.id;
     session.textContent = show(x.signIn ? `${x.session}${x.detail ? ` (${x.detail})` : ""}` : "no sign-in");
     unsaved.textContent = x.unsaved;
-    const signIn = e.querySelector("button");
+    const signIn = e.querySelector("button:not(.back)");
     if (signIn) signIn.disabled = x.owner !== "agent" || s.paused;
   });
   $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes`;

@@ -9,7 +9,7 @@ import { classify, classifyMessage } from "./classify.js";
 import type { Dialer } from "./dialer.js";
 import { bare, PAUSED, type Policy } from "./policy.js";
 import type { Recorder } from "./recorder.js";
-import type { StateSession } from "./state.js";
+import { LENT, type StateSession } from "./state.js";
 
 const MAX_MESSAGE = 16 * 1024 * 1024;
 const LOGGED = 10_000;
@@ -55,7 +55,7 @@ export class WebSocketRelay {
     };
     if (!policy.isTarget(url)) return refuse(`${url.host} is not in scope`, false);
     const facts = classify({ method: "GET", url, headers: request.headers, body: Buffer.alloc(0) });
-    if (policy.paused) return refuse(PAUSED, true);
+    if (policy.paused || state.lent) return refuse(policy.paused ? PAUSED : LENT, true);
     const decision = await policy.permit({ state: state.name, method: "GET", url, headers: request.headers, body: Buffer.alloc(0), classified: facts, how: state.how }, !state.readOnly);
     if (!decision.allowed) return refuse(decision.rule, true);
     const credential = state.config.signIn === "static" ? await state.staticHeader().catch((err: Error) => err) : undefined;
@@ -101,7 +101,7 @@ export class WebSocketRelay {
         const data = raw as Buffer;
         turn = turn.then(async () => {
           const message = classifyMessage(data, isBinary);
-          const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: "the State is read-only during a crawl" } : policy.paused ? { allowed: false as const, rule: PAUSED } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly);
+          const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: "the State is read-only during a crawl" } : policy.paused || state.lent ? { allowed: false as const, rule: policy.paused ? PAUSED : LENT } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly);
           const why = d.allowed ? await policy.spend(message) : d.rule;
           if (why && d.allowed) d.undo();
           if (why) return policy.refuse({ id: randomUUID(), state: state.name, method: "MESSAGE", url: url.href, rule: why }, "target");

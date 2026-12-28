@@ -11,6 +11,29 @@ export interface OperatorOptions {
   keepRule?: (rule: RuleConfig) => void;
 }
 
+const minutes = z.number().min(1).max(240).default(15);
+
+/** A session as a scan gives it back. Only the names and values are needed; the rest is what a browser would assume. */
+const Returned = z.strictObject({
+  cookies: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        value: z.string(),
+        domain: z.string().min(1),
+        path: z.string().default("/"),
+        expires: z.number().default(-1),
+        httpOnly: z.boolean().default(false),
+        secure: z.boolean().default(false),
+        sameSite: z.enum(["Strict", "Lax", "None"]).default("Lax"),
+      }),
+    )
+    .max(300)
+    .default([]),
+  headers: z.record(z.string(), z.record(z.string(), z.string())).default({}),
+  storage: z.array(z.strictObject({ origin: z.string(), area: z.enum(["local", "session"]), name: z.string(), value: z.string() })).max(300).default([]),
+});
+
 const actions = {
   "/run": z.strictObject({ action: z.enum(["pause", "resume", "stop"]) }),
   "/requests": z.strictObject({ id: z.string(), value: z.string().max(1000).optional(), refuse: z.boolean().optional() }),
@@ -19,6 +42,10 @@ const actions = {
   "/rules": z.strictObject({ rules: z.array(Rule).max(200), version: z.number() }),
   "/scope": z.strictObject({ exclude: z.array(Exclusion).max(100).optional(), until: z.iso.datetime({ offset: true }).optional() }),
   "/sign-in": z.strictObject({ state: z.string() }),
+  "/loans": z.strictObject({ state: z.string(), minutes, for: z.string().max(100).optional() }),
+  "/loans/renew": z.strictObject({ id: z.string(), minutes }),
+  "/loans/extend": z.strictObject({ id: z.string(), minutes }),
+  "/loans/return": z.strictObject({ id: z.string(), session: Returned.optional(), drop: z.boolean().default(false) }),
 };
 type Path = keyof typeof actions;
 
@@ -34,6 +61,7 @@ export function snapshot(c: Constructor) {
     paused: policy.paused,
     scope: { hash: scope.hash, targets: scope.config.targets, exclusions: scope.exclusions, until: scope.config.until, signIn: scope.config.signIn, assets: [...scope.config.assets, ...policy.addedAssets], unlistedAssets: scope.config.unlistedAssets },
     states: c.sessions.map((s) => ({ name: s.name, owner: s.owner, signIn: s.config.signIn, session: s.session, detail: s.detail, unsaved: c.recorder.unsaved(s.name).finished, codes: s.codesUsed })),
+    loans: c.loans.open,
     used: policy.used,
     limits: config.limits,
     requests: c.people.open.map(({ picture, ...r }) => ({ ...r, hasPicture: picture !== undefined })),
@@ -50,6 +78,7 @@ export function snapshot(c: Constructor) {
 /** Carries out one action and returns the state after it. Throws a ConfigError with the reason when it cannot. */
 export async function act(c: Constructor, path: Path, body: unknown, options: OperatorOptions): Promise<unknown> {
   const { policy, recorder } = c;
+  let result: object = {};
   switch (path) {
     case "/run": {
       const { action } = check(actions[path], body, path);
@@ -116,6 +145,7 @@ export async function act(c: Constructor, path: Path, body: unknown, options: Op
       policy.scope = policy.scope.narrow({ ...(exclude ? { exclude } : {}), ...(until ? { until } : {}) });
       recorder.scope = policy.scope.hash;
       recorder.log("scope-narrowed", { exclude, until });
+      c.loans.scopeChanged();
       break;
     }
     case "/sign-in": {
@@ -134,7 +164,25 @@ export async function act(c: Constructor, path: Path, body: unknown, options: Op
       if (result && "ok" in result && !result.ok) throw new ConfigError(result.detail);
       break;
     }
+    case "/loans":
+      result = await c.loans.borrow(check(actions[path], body, path));
+      break;
+    case "/loans/renew": {
+      const { id, minutes } = check(actions[path], body, path);
+      result = await c.loans.renew(id, minutes);
+      break;
+    }
+    case "/loans/extend": {
+      const { id, minutes } = check(actions[path], body, path);
+      result = c.loans.extend(id, minutes);
+      break;
+    }
+    case "/loans/return": {
+      const { id, session, drop } = check(actions[path], body, path);
+      result = await c.loans.giveBack(id, session, drop);
+      break;
+    }
   }
   c.changed();
-  return { ok: true, state: snapshot(c) };
+  return { ok: true, ...result, state: snapshot(c) };
 }

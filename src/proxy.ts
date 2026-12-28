@@ -7,7 +7,7 @@ import { isScript, type Recorder } from "./recorder.js";
 import { Gate } from "./gate.js";
 import { WebSocketRelay } from "./relay.js";
 import type { Dialer } from "./dialer.js";
-import type { StateSession } from "./state.js";
+import { LENT, type StateSession } from "./state.js";
 
 /** Names a direct request on its way through the proxy. The proxy removes it. */
 export const CALL_HEADER = "x-wasms-constructor-call";
@@ -130,6 +130,10 @@ export class StateProxy {
     if (bare(r.destination.hostname) !== bare(url.hostname) || r.destination.port !== port) return refuse("the request names a host other than the one it connected to");
     if (policy.scope.ended) return refuse(`out of scope: the engagement ended at ${policy.scope.config.until}`);
     if (policy.paused) return refuse(PAUSED);
+    if (state.lent) {
+      await state.pagesGone;
+      return refuse(LENT);
+    }
     if (group === "other") return refuse(`${url.host} is not in scope${policy.wantAsset(url, r.method, destination, state.name) ? "; a person can add it as an asset host" : ""}`);
 
     const sent = await this.bodyOf(r);
@@ -170,6 +174,12 @@ export class StateProxy {
     }
 
     if (state.config.signIn !== "static" && !call && headers.authorization) state.tokens.set(url.origin, first(headers.authorization));
+    if (!call)
+      for (const name of state.config.lend.headers)
+        if (headers[name]) {
+          const own = state.otherHeaders.get(url.origin) ?? new Map<string, string>();
+          state.otherHeaders.set(url.origin, own.set(name, first(headers[name])));
+        }
 
     const body = await r.body.getDecodedBuffer().catch(() => undefined);
     this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
@@ -10,6 +10,7 @@ import { classify } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { Dialer, type Lookup } from "./dialer.js";
 import { generalise, Leads, type Lead } from "./leads.js";
+import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
 import { Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
@@ -78,6 +79,7 @@ export class Constructor {
   readonly recorder: Recorder;
   readonly policy: Policy;
   readonly people: PersonRequests;
+  readonly loans: Loans;
   /** The first target, where addresses without a host lead. */
   readonly origin: string;
   readonly leads: Leads;
@@ -105,8 +107,9 @@ export class Constructor {
       if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state, method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: factsOf(e).operations });
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused)/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
+    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
+    this.loans = new Loans(this.lender());
     this.dialer = new Dialer(
       (host, port) => this.policy.reach(host, port),
       (host, port, why) => this.recorder.log("connection-refused", { host, port, why }),
@@ -122,8 +125,15 @@ export class Constructor {
     if (scope.ended) throw new ConfigError(`the engagement ended at ${this.config.scope.until}`);
     for (const s of this.config.states) {
       if (s.signIn !== "form") continue;
-      const url = new URL(s.loginUrl, this.origin);
-      const subject = { url, classified: classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) }) };
+      const at = (address: string) => {
+        const url = new URL(address, this.origin);
+        return { url, classified: classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) }) };
+      };
+      const checked = s.checkUrl === undefined ? undefined : at(s.checkUrl);
+      const unchecked = checked && scope.check(checked);
+      if (unchecked) throw new ConfigError(`the session of ${s.name} cannot be checked at ${checked.url.href}: ${unchecked.why}`);
+      const subject = at(s.loginUrl);
+      const { url } = subject;
       const outside = this.config.scope.signIn.includes(url.hostname) ? scope.excluded(subject) : scope.check(subject);
       if (outside) throw new ConfigError(`${s.name} cannot sign in at ${url.href}: ${outside.why}`);
     }
@@ -171,6 +181,7 @@ export class Constructor {
   async stop() {
     this.people.close();
     this.policy.approvals.release();
+    await this.loans.stop();
     await this.chromium?.close();
     await Promise.all([...this.states.values()].map((s) => s.proxy.stop()));
     await this.dialer.close();
@@ -478,9 +489,21 @@ export class Constructor {
         (err: Error) => ({ done: true, ok: false, detail: err.message }),
       );
     if (config.signIn === "person") return { done: true, ok: false, detail: "signing in by a person is not built yet (phase C3)" };
-    const byPerson = config.code?.from === "person";
-    if (byPerson && session.codesUsed >= this.config.limits.codes) return { done: true, ok: false, detail: `limit of ${this.config.limits.codes} codes reached` };
+    const limit = this.codeLimit(session);
+    if (limit) return { done: true, ok: false, detail: limit };
     await session.take("sign-in");
+    return this.fillInForm(runtime, () => session.release()).first;
+  }
+
+  private codeLimit({ config, codesUsed }: StateSession): string | undefined {
+    return config.code?.from === "person" && codesUsed >= this.config.limits.codes ? `limit of ${this.config.limits.codes} codes reached` : undefined;
+  }
+
+  /** Signs a State in that is taken already. `first` resolves early when a person is needed, `flow` at the end. */
+  private fillInForm(runtime: Runtime, over: () => void) {
+    const { session } = runtime;
+    const { config } = session;
+    const byPerson = config.code?.from === "person";
     session.session = "waiting";
 
     let raised!: (r: PersonRequest) => void;
@@ -500,6 +523,7 @@ export class Constructor {
       const browser = await this.browserOf(runtime);
       await browser.context.clearCookies();
       session.tokens.clear();
+      session.otherHeaders.clear();
       await signInWithForm({
         state: session,
         browser,
@@ -516,8 +540,7 @@ export class Constructor {
       // From here on the page's own requests have to pass the rules again.
       session.signInValues = [];
       await this.settle(session.name);
-      const saved = await browser.context.storageState();
-      writeFileSync(this.sessionFile(session), JSON.stringify(saved), { mode: 0o600 });
+      await this.saveSession(runtime);
     }).then(
       () => {
         session.session = "signed in";
@@ -530,14 +553,81 @@ export class Constructor {
         session.detail = typed.reduce((text, v) => (v ? text.replaceAll(v, "***") : text), err.message.split("\n")[0]!);
       },
     ).then(() => {
-      session.release();
+      over();
       this.recorder.log("sign-in", { state: session.name, session: session.session, detail: session.detail });
       this.people.changed();
       return { done: true as const, ok: session.session === "signed in", detail: session.detail };
     });
     let timer!: NodeJS.Timeout;
     const slow = new Promise<{ done: false }>((done) => (timer = setTimeout(() => done({ done: false }), 40_000)));
-    return Promise.race([flow, needsPerson, slow]).finally(() => clearTimeout(timer));
+    return { flow, needsPerson, first: Promise.race([flow, needsPerson, slow]).finally(() => clearTimeout(timer)) };
+  }
+
+  private async saveSession(runtime: Runtime) {
+    const saved = await (await this.browserOf(runtime)).context.storageState();
+    writeFileSync(this.sessionFile(runtime.session), JSON.stringify(saved), { mode: 0o600 });
+  }
+
+  // ---- Lending ----
+
+  private lender(): Lender {
+    const of = (name: string) => this.states.get(name.toLowerCase())!;
+    return {
+      policy: this.policy,
+      recorder: this.recorder,
+      find: (name) => {
+        try {
+          return this.runtime(name).session;
+        } catch (err) {
+          throw new ConfigError((err as Error).message);
+        }
+      },
+      browser: (name) => this.browserOf(of(name)),
+      discard: async (name) => {
+        const runtime = of(name);
+        const { session, browser } = runtime;
+        delete runtime.browser;
+        session.tokens.clear();
+        session.otherHeaders.clear();
+        session.session = "none";
+        session.detail = "";
+        delete session.signedInAt;
+        delete session.checkedAt;
+        rmSync(this.sessionFile(session), { force: true });
+        await (await browser)?.context.close();
+      },
+      save: (name) => this.saveSession(of(name)),
+      unsave: (name) => rmSync(this.sessionFile(of(name).session), { force: true }),
+      settle: (name) => this.settle(name),
+      signIn: async (name, needsPerson) => {
+        const runtime = of(name);
+        const limit = this.codeLimit(runtime.session);
+        if (limit) return { ok: false, detail: limit };
+        runtime.session.pass("sign-in");
+        const running = this.fillInForm(runtime, () => runtime.session.pass("engine"));
+        void running.needsPerson.then(needsPerson);
+        return running.flow;
+      },
+      check: (name) => this.checkSession(of(name)),
+      changed: () => this.changed(),
+    };
+  }
+
+  /** Asks the application whether the session is still good, if the State says how. */
+  private async checkSession(runtime: Runtime): Promise<{ valid: boolean | undefined; why: string }> {
+    const { session } = runtime;
+    if (!session.config.checkUrl) return { valid: undefined, why: "there is no checkUrl to tell" };
+    session.how = "session check";
+    try {
+      const answer = await this.fetchDirect(runtime, new URL(session.config.checkUrl, this.origin).href);
+      if ("refused" in answer) return { valid: undefined, why: `the check was refused: ${answer.refused}` };
+      const valid = answer.status >= 200 && answer.status < 300;
+      return { valid, why: valid ? "" : `the check got ${answer.status}` };
+    } catch {
+      return { valid: undefined, why: "the application did not answer the check" };
+    } finally {
+      session.how = "page";
+    }
   }
 
   /** States that share a channel sign in one after the other. */
