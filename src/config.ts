@@ -37,8 +37,8 @@ const State = z
     name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/, "use letters, digits, spaces, - and _"),
     signIn: z.enum(["form", "static", "person"]).optional(),
     secret: z.string().optional(),
-    /** form: where the login form is, relative to the first target. */
-    loginUrl: z.string().default("/login"),
+    /** Where a sign-in begins, relative to the first target. For form this is /login unless it says otherwise, and for person the first page. */
+    loginUrl: z.string().optional(),
     /** form: paths of the sign-in's own requests, for applications that hash the password in the page. */
     loginRequests: regex.optional(),
     fields: z.strictObject({ username: z.string().optional(), password: z.string().optional(), submit: z.string().optional(), code: z.string().optional() }).default({}),
@@ -61,7 +61,8 @@ const State = z
       .default({ headers: [], localStorage: [], sessionStorage: [], cookies: [] }),
   })
   .refine((s) => !(s.signIn === "form" || s.signIn === "static") || s.secret, "form and static sign-in need a secret")
-  .refine((s) => !s.code || s.signIn === "form", "code is for form sign-in");
+  .refine((s) => !s.code || s.signIn === "form", "code is for form sign-in")
+  .transform((s) => ({ ...s, loginUrl: s.loginUrl ?? (s.signIn === "person" ? "/" : "/login") }));
 
 const origin = z.string().transform((s, ctx) => {
   try {
@@ -94,11 +95,13 @@ const Scope = z.strictObject({
   targets: z.array(z.strictObject({ origin, paths: z.array(regex).min(1).optional() })).min(1),
   exclude: z.array(Exclusion).default([]),
   signIn: z.array(hostname).default([]),
+  /** Sign-in hosts on this machine or in a private network. Those under signIn have to have a public address. */
+  localSignIn: z.array(hostname).default([]),
   assets: z.array(hostname).default([]),
   unlistedAssets: z.enum(["allow", "ask", "refuse"]).default("ask"),
   /** After this nothing is sent any more. */
   until: z.iso.datetime({ offset: true, error: "use a date and time with a zone, such as 2027-01-15T18:00:00Z" }).optional(),
-});
+}).transform((s) => ({ ...s, signIn: [...new Set([...s.signIn, ...s.localSignIn])] }));
 
 const Config = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),

@@ -24,6 +24,7 @@ const USAGE = `Usage:
   wasms-constructor answer <engagement.yaml> <id> [--refuse]     the code is read from the terminal
   wasms-constructor approve <engagement.yaml> <id> [--for-run | --always | --refuse]
 
+A State with "signIn: person", or one that a person takes over on the web page, opens a browser window on this machine's display.
 --port must be the same for up, requests, answer and approve.
 --model takes what a WASMS application folder leaves out, and never adds to the scope.
 With - in place of the file, up reads the engagement from standard input and keeps its runs in the current folder.

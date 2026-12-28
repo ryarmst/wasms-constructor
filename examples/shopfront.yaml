@@ -12,7 +12,7 @@ scope:
   # until: 2027-01-15T18:00:00Z
   unlistedAssets: allow # "ask" or "refuse" for anything but a test system
 
-# Inside the scope, the first rule that matches wins. In this version "ask" refuses.
+# Inside the scope, the first rule that matches wins. "ask" waits for a person.
 rules:
   - { name: no identity changes, match: { writes: true, bodyField: [role, isAdmin, permissions, password] }, then: ask }
   - { name: cannot be read, match: { kind: opaque }, then: ask }
@@ -34,4 +34,5 @@ states:
   # - { name: Bob, signIn: form, secret: shop/bob, fields: { username: "#user", password: "#pass", submit: "#go" } }
   # - { name: Carol, signIn: form, secret: shop/carol, code: { from: person, via: sms, channel: phone-1, validFor: 5m } }
   # - { name: Dave, signIn: form, secret: shop/dave, code: { from: totp } }
+  # - { name: Sam, signIn: person, loginUrl: /, checkUrl: /api/me } # SSO, push, CAPTCHA; its hosts go under scope.signIn
   # - { name: Service, signIn: static, secret: shop/key }

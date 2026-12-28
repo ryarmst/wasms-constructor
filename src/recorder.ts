@@ -7,7 +7,7 @@ type Headers = Array<{ name: string; value: string }>;
 export interface Exchange {
   id: string;
   state: string;
-  /** agent, sign-in or page: what made the request. */
+  /** agent, sign-in, page, or person for a page that a person has in a window: what made the request. */
   by: string;
   /** How it was found, such as "browser_click" or "send_request". */
   how: string;
@@ -41,7 +41,7 @@ export class Recorder {
   private readonly initiators = new Map<string, Initiator[]>();
   private saves: number;
   /** One line for each finished exchange, for telling the agent what its action caused. */
-  readonly recent: Array<{ state: string; at: number; line: string; isPage: boolean }> = [];
+  readonly recent: Array<{ state: string; by: string; at: number; line: string; isPage: boolean }> = [];
 
   /** The hash of the scope under which everything is sent. */
   scope = "";
@@ -76,7 +76,7 @@ export class Recorder {
     this.onExchange({ ...exchange, response });
     if (!/^(script|style|image|font)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest"))) {
       const url = new URL(exchange.url);
-      this.recent.push({ state: exchange.state, at: exchange.started, line: `${exchange.method} ${url.pathname}${url.search} ${response.status}`, isPage: /^(document|iframe|frame)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest")) });
+      this.recent.push({ state: exchange.state, by: exchange.by, at: exchange.started, line: `${exchange.method} ${url.pathname}${url.search} ${response.status}`, isPage: /^(document|iframe|frame)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest")) });
       if (this.recent.length > 500) this.recent.shift();
     }
   }

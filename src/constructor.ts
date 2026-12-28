@@ -5,7 +5,7 @@ import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
-import { launch, StateBrowser, type StorageState } from "./browser.js";
+import { hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
 import { classify } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { Dialer, type Lookup } from "./dialer.js";
@@ -23,6 +23,8 @@ import { BusyError, StateSession } from "./state.js";
 
 export interface Options {
   headless?: boolean;
+  /** For tests on a machine without a display: the windows for a person open where nobody sees them. */
+  hiddenWindows?: boolean;
   tell?: (request: PersonRequest) => void;
   lookup?: Lookup;
   maxBody?: number;
@@ -65,11 +67,24 @@ interface Runtime {
   proxy: StateProxy;
   browser?: Promise<StateBrowser>;
   frontier?: Frontier;
+  /** Its browser is a window on the display, from the first time a person needed one. */
+  windowed?: boolean;
+  /** Settles when the window for a person is open. */
+  opening?: Promise<void> | undefined;
+  /** Settles when a person has given the State back. */
+  returning?: Promise<void> | undefined;
+  takenAt?: number;
 }
+
+/** Asks a person for something during a sign-in. */
+type Ask = (kind: PersonRequest["kind"], host: string, question: string, validFor: number) => ReturnType<PersonRequests["raise"]>["answer"];
 
 /** Headers of a direct request that belong to the constructor, the connection or the session. */
 const NOT_YOURS = /^(host|content-length|connection|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|x-wasms-constructor-.*)$/i;
 const READY = 10 * 60_000;
+/** How long a person has for a sign-in in the window. */
+const SIGN_IN = 20 * 60_000;
+const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is not set)";
 /** Below the time after which MCP clients give up. */
 const ANSWER_WITHIN = 40_000;
 const PER_PATTERN = 3;
@@ -89,7 +104,9 @@ export class Constructor {
   private readonly states = new Map<string, Runtime>();
   private readonly channels = new Map<string, Promise<void>>();
   private readonly dialer: Dialer;
-  private chromium?: Browser;
+  /** The agent's browser, and the one with the windows for a person, which starts when the first one is needed. */
+  private readonly browsers = new Map<"agent" | "windows", Promise<Browser>>();
+  private stopping = false;
 
   constructor(
     readonly config: Config,
@@ -124,7 +141,8 @@ export class Constructor {
     const { scope } = this.policy;
     if (scope.ended) throw new ConfigError(`the engagement ended at ${this.config.scope.until}`);
     for (const s of this.config.states) {
-      if (s.signIn !== "form") continue;
+      if (s.signIn !== "form" && s.signIn !== "person") continue;
+      if (s.signIn === "person" && !this.canShow) throw new ConfigError(`${s.name} is signed in by a person: ${NO_DISPLAY}`);
       const at = (address: string) => {
         const url = new URL(address, this.origin);
         return { url, classified: classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) }) };
@@ -174,16 +192,17 @@ export class Constructor {
         session.detail = "restored from the last run, not checked";
       }
     }
-    this.chromium = await launch(this.options.headless ?? true);
+    await this.browserFor(false);
     this.recorder.log("start", { name: this.config.name, scope: { hash: this.policy.scope.hash, ...this.config.scope, exclude: this.policy.scope.exclusions }, states: this.config.states.map((s) => s.name) });
   }
 
   async stop() {
+    this.stopping = true;
     this.people.close();
     this.policy.approvals.release();
     // Closing the browser ends the sign-ins that a loan may be waiting for.
     const loans = this.loans.stop();
-    await this.chromium?.close();
+    await Promise.all([...this.browsers.values()].map((b) => b.then((x) => x.close()).catch(() => {})));
     let timer!: NodeJS.Timeout;
     await Promise.race([loans, new Promise((done) => (timer = setTimeout(done, 5000)))]);
     clearTimeout(timer);
@@ -209,16 +228,70 @@ export class Constructor {
   }
 
   private browserOf(runtime: Runtime): Promise<StateBrowser> {
-    return (runtime.browser ??= (async () => {
-      const file = this.sessionFile(runtime.session);
-      const saved = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as StorageState) : undefined;
-      return StateBrowser.open(this.chromium!, runtime.session.name, runtime.proxy.access, this.recorder, saved);
-    })());
+    if (runtime.browser) return runtime.browser;
+    const file = this.sessionFile(runtime.session);
+    const opening = (async () => this.newBrowser(runtime, runtime.windowed ?? false, existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as StorageState) : undefined))();
+    // The next use tries again.
+    opening.catch(() => {
+      if (runtime.browser === opening) delete runtime.browser;
+    });
+    return (runtime.browser = opening);
+  }
+
+  private async newBrowser({ session, proxy }: Runtime, window: boolean, storageState: StorageState | undefined): Promise<StateBrowser> {
+    return StateBrowser.open(await this.browserFor(window), session.name, proxy.access, this.recorder, { storageState, window, attended: () => session.window });
+  }
+
+  /** Whether a person could see a window here. */
+  get canShow(): boolean {
+    return this.options.hiddenWindows || hasDisplay();
+  }
+
+  /** With --show-browser there is one browser for both. */
+  private browserFor(window: boolean): Promise<Browser> {
+    const shown = this.options.headless === false;
+    const kind = window && !shown ? "windows" : "agent";
+    const known = this.browsers.get(kind);
+    if (known) return known;
+    if (this.stopping) return Promise.reject(new Error("the run stopped"));
+    const starting = launch(kind === "agent" ? !shown : (this.options.hiddenWindows ?? false)).then((browser) => {
+      browser.on("disconnected", () => {
+        this.browsers.delete(kind);
+        if (!this.stopping) this.browserGone(shown || kind === "windows", shown || kind === "agent");
+      });
+      return browser;
+    });
+    starting.catch(() => this.browsers.delete(kind));
+    this.browsers.set(kind, starting);
+    return starting;
+  }
+
+  /** A person quit a browser, or it crashed. The next use starts it again with the sessions that were saved. */
+  private browserGone(windows: boolean, others: boolean) {
+    this.recorder.log("browser-gone", { windows });
+    for (const runtime of this.states.values()) {
+      if (!(runtime.windowed ? windows : others)) continue;
+      const { session } = runtime;
+      delete runtime.browser;
+      if (session.owner === "sign-in") this.people.cancel(session.name);
+      // What the agent asked for stays open. The person can show the window again, or answer.
+      if (session.owner === "person" && session.window && !this.askedFor(session)) void this.returnState(runtime).catch(() => {});
+    }
+    this.changed();
+  }
+
+  private askedFor({ name }: StateSession): PersonRequest | undefined {
+    return this.people.open.find((r) => r.state === name);
   }
 
   /** Wakes whoever waits for a person. */
   changed() {
     this.people.changed();
+  }
+
+  /** The page that a person has before them. For tests. */
+  async personsPage(state: string): Promise<Page> {
+    return (await this.browserOf(this.runtime(state))).page();
   }
 
   /** The proxy settings of a State's browser. For tests. */
@@ -482,7 +555,7 @@ export class Constructor {
   // ---- Signing in ----
 
   /** Starts a sign-in. Resolves when it has ended, or as soon as it needs a person. */
-  async signIn(name: string): Promise<{ done: true; ok: boolean; detail: string } | { done: false; request?: PersonRequest }> {
+  async signIn(name: string, again = false): Promise<{ done: true; ok: boolean; detail: string } | { done: false; request?: PersonRequest }> {
     const runtime = this.runtime(name);
     const { session } = runtime;
     const { config } = session;
@@ -492,11 +565,19 @@ export class Constructor {
         () => ({ done: true, ok: true, detail: `${session.name} sends its ${config.header} header with every request` }),
         (err: Error) => ({ done: true, ok: false, detail: err.message }),
       );
-    if (config.signIn === "person") return { done: true, ok: false, detail: "signing in by a person is not built yet (phase C3)" };
+    if (config.signIn === "person" && session.session === "signed in" && !again) {
+      // A person should not be asked for what is there already.
+      const { valid } = await session.use("sign_in", () => this.checkSession(runtime));
+      if (valid) {
+        session.checkedAt = Date.now();
+        session.detail = "";
+        return { done: true, ok: true, detail: "Its session is still good, so nobody was asked." };
+      }
+    }
     const limit = this.codeLimit(session);
     if (limit) return { done: true, ok: false, detail: limit };
     await session.take("sign-in");
-    return this.fillInForm(runtime, () => session.release()).first;
+    return this.startSignIn(runtime, () => session.release()).first;
   }
 
   private codeLimit({ config, codesUsed }: StateSession): string | undefined {
@@ -504,50 +585,25 @@ export class Constructor {
   }
 
   /** Signs a State in that is taken already. `first` resolves early when a person is needed, `flow` at the end. */
-  private fillInForm(runtime: Runtime, over: () => void, cancelled = () => false) {
+  private startSignIn(runtime: Runtime, over: () => void, cancelled = () => false) {
     const { session } = runtime;
     const { config } = session;
-    const byPerson = config.code?.from === "person";
     session.session = "waiting";
+    session.signInSince = Date.now();
 
     let raised!: (r: PersonRequest) => void;
     const needsPerson = new Promise<{ done: false; request?: PersonRequest }>((done) => (raised = (request) => done({ done: false, request })));
     let typed: string[] = [];
-    const raise: PersonRequests["raise"] = (request, validFor) => {
+    const ask: Ask = (kind, host, question, validFor) => {
       if (cancelled()) throw new Error("the sign-in was cancelled");
-      return this.people.raise(request, validFor);
+      const { request, answer } = this.people.raise({ kind, state: session.name, host, question, raisedBy: "constructor" }, validFor);
+      raised(request);
+      return answer;
     };
     const flow = this.onChannel(config.code?.channel, async () => {
       if (cancelled()) throw new Error("the sign-in was cancelled");
-      if (byPerson) {
-        const { via, channel } = config.code!;
-        const { request, answer } = raise({ kind: "act", state: session.name, host: new URL(this.origin).host, question: `Ready to receive a code by ${via}${channel ? ` on ${channel}` : ""}? Nothing has been sent yet.`, raisedBy: "constructor" }, READY);
-        raised(request);
-        const ready = await answer;
-        if (!ready.ok) throw new Error(`the person request was ${ready.why}`);
-      }
-      const secret = await session.secrets.get(config.secret!, "sign-in");
-      if (byPerson) session.codesUsed++;
-      // A new sign-in starts without the old session.
-      const browser = await this.browserOf(runtime);
-      await browser.context.clearCookies();
-      session.tokens.clear();
-      session.otherHeaders.clear();
-      await signInWithForm({
-        state: session,
-        browser,
-        loginUrl: new URL(config.loginUrl, this.origin).href,
-        secret,
-        typed: (values) => (typed = values),
-        code: async (page, attempt) => {
-          const { request, answer } = raise({ kind: "code", state: session.name, host: new URL(page.url()).host, question: attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", raisedBy: "constructor" }, duration(config.code!.validFor));
-          raised(request);
-          const given = await answer;
-          return given.ok ? given.value.trim() : undefined;
-        },
-      });
-      // From here on the page's own requests have to pass the rules again.
-      session.signInValues = [];
+      if (config.signIn === "person") await this.signInByPerson(runtime, ask);
+      else await this.fillInForm(runtime, ask, (values) => (typed = values));
       await this.settle(session.name);
       await this.saveSession(runtime);
     }).then(
@@ -572,6 +628,248 @@ export class Constructor {
     return { flow, needsPerson, first: Promise.race([flow, needsPerson, slow]).finally(() => clearTimeout(timer)) };
   }
 
+  /** Fills in the login form with the State's secret. */
+  private async fillInForm(runtime: Runtime, ask: Ask, typed: (values: string[]) => void) {
+    const { session } = runtime;
+    const { config } = session;
+    const byPerson = config.code?.from === "person";
+    if (byPerson) {
+      const { via, channel } = config.code!;
+      const ready = await ask("act", new URL(this.origin).host, `Ready to receive a code by ${via}${channel ? ` on ${channel}` : ""}? Nothing has been sent yet.`, READY);
+      if (!ready.ok) throw new Error(`the person request was ${ready.why}`);
+    }
+    const secret = await session.secrets.get(config.secret!, "sign-in");
+    if (byPerson) session.codesUsed++;
+    // A new sign-in starts without the old session.
+    const browser = await this.browserOf(runtime);
+    await browser.context.clearCookies();
+    session.tokens.clear();
+    session.otherHeaders.clear();
+    await signInWithForm({
+      state: session,
+      browser,
+      loginUrl: new URL(config.loginUrl, this.origin).href,
+      secret,
+      typed,
+      code: async (page, attempt) => {
+        const given = await ask("code", new URL(page.url()).host, attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", duration(config.code!.validFor));
+        return given.ok ? given.value.trim() : undefined;
+      },
+    });
+    // From here on the page's own requests have to pass the rules again.
+    session.signInValues = [];
+  }
+
+  /** Opens a window without the old session, and waits until a person has signed in there. */
+  private async signInByPerson(runtime: Runtime, ask: Ask) {
+    const { session } = runtime;
+    await this.discard(runtime);
+    session.session = "waiting";
+    runtime.windowed = true;
+    try {
+      const browser = await this.browserOf(runtime);
+      const start = new URL(session.config.loginUrl, this.origin);
+      session.window = true;
+      let question = `Sign in as ${session.name} in the window that opened on the display of the constructor's machine. Say here when the application shows that you are signed in.`;
+      for (let first = true; ; first = false) {
+        const answer = ask("sign-in", start.host, question, SIGN_IN);
+        if (first) void browser.show(start.href);
+        const given = await answer;
+        if (!given.ok) throw new Error(`the person request was ${given.why}`);
+        await browser.dismissDialogs();
+        const missing = await this.notSignedIn(runtime, browser);
+        if (!missing) return;
+        question = `${session.name} is not signed in yet: ${missing}. Go on in the window, and say here when it is done.`;
+      }
+    } catch (err) {
+      await this.discard(runtime).catch(() => {});
+      throw err;
+    } finally {
+      session.window = false;
+    }
+  }
+
+  /** What speaks against a sign-in in the window having worked, if anything does. */
+  private async notSignedIn(runtime: Runtime, browser: StateBrowser): Promise<string | undefined> {
+    const { session } = runtime;
+    let result;
+    // The page may use up a session at the same moment that changes with every answer, so one failure is not enough.
+    for (let i = 0; i < 2 && result?.valid !== true; i++) {
+      await this.settle(session.name);
+      result = await this.checkSession(runtime);
+    }
+    if (result!.valid) session.checkedAt = Date.now();
+    if (result!.valid === false) return result!.why;
+    const at = URL.canParse(browser.address) ? new URL(browser.address) : undefined;
+    return result!.valid === undefined && at && this.config.scope.signIn.includes(at.hostname) && !this.policy.isTarget(at) ? `the window still shows ${at.host}` : undefined;
+  }
+
+  // ---- A person has a State ----
+
+  private taken(name: string): Runtime {
+    try {
+      return this.runtime(name);
+    } catch (err) {
+      throw new ConfigError((err as Error).message);
+    }
+  }
+
+  /** Gives a State to a person, in a window of its own. */
+  async takeOver(name: string) {
+    const runtime = this.taken(name);
+    const { session } = runtime;
+    if (!this.canShow) throw new ConfigError(NO_DISPLAY);
+    if (session.owner !== "agent") throw new ConfigError(session.busy);
+    await session.take("person");
+    try {
+      await this.openWindow(runtime);
+    } catch (err) {
+      session.window = false;
+      session.release();
+      throw err;
+    } finally {
+      this.changed();
+    }
+    this.recorder.log("taken-over", { state: session.name });
+  }
+
+  /** Brings a person's window to the front, or opens one for what the agent asked them to do. */
+  async showWindow(name: string) {
+    const runtime = this.taken(name);
+    const { session } = runtime;
+    if (session.window) return (await this.browserOf(runtime)).show(new URL(session.owner === "sign-in" ? session.config.loginUrl : "/", this.origin).href);
+    if (!this.canShow) throw new ConfigError(NO_DISPLAY);
+    if (session.owner !== "person" || this.askedFor(session)?.kind !== "act") throw new ConfigError(`${session.name} has no window. Take it over first.`);
+    await this.openWindow(runtime);
+  }
+
+  /** The person is done. What they did is told to the agent, since data may have changed. */
+  async handBack(name: string) {
+    const runtime = this.states.get(name.toLowerCase());
+    await runtime?.opening?.catch(() => {});
+    if (runtime?.returning) return runtime.returning;
+    if (runtime?.session.owner !== "person" || !runtime.session.window) throw new ConfigError(`${name} was not taken over`);
+    if (this.askedFor(runtime.session)) throw new ConfigError(`answer the request for ${runtime.session.name}, which hands it back`);
+    await this.returnState(runtime);
+  }
+
+  /** Whoever asks for it while it is on its way gets the same return. A second one could take the State from its next owner. */
+  private returnState(runtime: Runtime): Promise<void> {
+    return (runtime.returning ??= (async () => {
+      const { session } = runtime;
+      try {
+        await this.endWindow(runtime);
+      } finally {
+        session.window = false;
+        runtime.returning = undefined;
+        session.release();
+        this.changed();
+      }
+    })());
+  }
+
+  private openWindow(runtime: Runtime): Promise<void> {
+    return (runtime.opening ??= this.moveToWindow(runtime)
+      .catch((err: Error) => {
+        // Messages of the browser can repeat what is on a page.
+        this.recorder.log("window-failed", { state: runtime.session.name, why: err.message.split("\n")[0] });
+        throw new ConfigError("the window could not be opened. The log says why.");
+      })
+      .finally(() => (runtime.opening = undefined)));
+  }
+
+  /** The page is opened again at its address, with the cookies and storage it had. What it kept only in memory is lost. */
+  private async moveToWindow(runtime: Runtime) {
+    const { session } = runtime;
+    let start = `${this.origin}/`;
+    if (!runtime.windowed && runtime.browser) {
+      const old = await runtime.browser;
+      const { address } = old;
+      try {
+        const tabs = await this.stopPages(runtime);
+        const next = await this.newBrowser(runtime, true, await old.context.storageState());
+        await next.putStorage(tabs).catch(async (err: Error) => {
+          await next.context.close();
+          throw err;
+        });
+        // Only now is the old one not needed any more.
+        runtime.browser = Promise.resolve(next);
+        runtime.windowed = true;
+        await old.context.close();
+      } finally {
+        session.lent = false;
+      }
+      // Nobody has decided yet to send what a rule held back from the agent.
+      if (/^https?:/.test(address) && this.checkRules("GET", address, {}, "").action === "allow") start = address;
+    }
+    runtime.windowed = true;
+    const browser = await this.browserOf(runtime);
+    runtime.takenAt = Date.now();
+    session.window = true;
+    await browser.show(start);
+  }
+
+  private async endWindow(runtime: Runtime) {
+    const { session, browser, takenAt = 0 } = runtime;
+    const open = await browser?.catch(() => undefined);
+    await open?.dismissDialogs();
+    await this.settle(session.name);
+    session.window = false;
+    open?.takeMessages();
+    if (session.config.signIn === "form" || session.config.signIn === "person") {
+      const { valid, why } = await this.checkSession(runtime);
+      if (valid) {
+        session.session = "signed in";
+        session.checkedAt = Date.now();
+        session.detail = "";
+      } else if (valid === false) {
+        if (session.session === "signed in") session.detail = `not good any more after a person had it: ${why}`;
+        session.session = "none";
+        rmSync(this.sessionFile(session), { force: true });
+      }
+      // After the browser was quit, the saved session is the newest there is, unless the check went well with it.
+      if (session.session === "signed in" && (open || valid)) await this.saveSession(runtime).catch(() => {});
+    }
+    session.handedBack = { at: Date.now(), requests: this.recorder.recent.filter((r) => r.state === session.name && r.by === "person" && r.at >= takenAt).map((r) => r.line) };
+    this.recorder.log("handed-back", { state: session.name, requests: session.handedBack.requests.length, session: session.session });
+  }
+
+  /**
+   * Stops a State's pages. New requests are held back first and the running ones end, because an answer
+   * that is lost on the way can hold the next value of the session. Workers can outlive their pages, so the
+   * proxy lets nothing out afterwards either, until `lent` is unset.
+   */
+  private async stopPages(runtime: Runtime, names?: string[]): Promise<StoredValue[]> {
+    const { session } = runtime;
+    const browser = await this.browserOf(runtime);
+    let gone!: () => void;
+    session.pagesGone = new Promise<void>((done) => (gone = done));
+    session.lent = true;
+    try {
+      await this.settle(session.name);
+      const tabs = await browser.sessionValues(this.config.scope.targets.map((t) => t.origin), names);
+      await browser.blank();
+      return tabs;
+    } finally {
+      gone();
+      session.pagesGone = undefined;
+    }
+  }
+
+  /** Closes a State's browser and removes its session everywhere. */
+  private async discard(runtime: Runtime) {
+    const { session, browser } = runtime;
+    delete runtime.browser;
+    session.tokens.clear();
+    session.otherHeaders.clear();
+    session.session = "none";
+    session.detail = "";
+    delete session.signedInAt;
+    delete session.checkedAt;
+    rmSync(this.sessionFile(session), { force: true });
+    await (await browser)?.context.close();
+  }
+
   private async saveSession(runtime: Runtime) {
     const saved = await (await this.browserOf(runtime)).context.storageState();
     writeFileSync(this.sessionFile(runtime.session), JSON.stringify(saved), { mode: 0o600 });
@@ -584,36 +882,18 @@ export class Constructor {
     return {
       policy: this.policy,
       recorder: this.recorder,
-      find: (name) => {
-        try {
-          return this.runtime(name).session;
-        } catch (err) {
-          throw new ConfigError((err as Error).message);
-        }
-      },
+      find: (name) => this.taken(name).session,
       browser: (name) => this.browserOf(of(name)),
-      discard: async (name) => {
-        const runtime = of(name);
-        const { session, browser } = runtime;
-        delete runtime.browser;
-        session.tokens.clear();
-        session.otherHeaders.clear();
-        session.session = "none";
-        session.detail = "";
-        delete session.signedInAt;
-        delete session.checkedAt;
-        rmSync(this.sessionFile(session), { force: true });
-        await (await browser)?.context.close();
-      },
+      discard: (name) => this.discard(of(name)),
       save: (name) => this.saveSession(of(name)),
       unsave: (name) => rmSync(this.sessionFile(of(name).session), { force: true }),
-      settle: (name) => this.settle(name),
+      stopPages: (name, names) => this.stopPages(of(name), names),
       signIn: async (name, needsPerson, cancelled) => {
         const runtime = of(name);
         const limit = this.codeLimit(runtime.session);
         if (limit) return { ok: false, detail: limit };
         runtime.session.pass("sign-in");
-        const running = this.fillInForm(runtime, () => runtime.session.pass("engine"), cancelled);
+        const running = this.startSignIn(runtime, () => runtime.session.pass("engine"), cancelled);
         void running.needsPerson.then(needsPerson);
         return running.flow;
       },
@@ -681,10 +961,13 @@ export class Constructor {
         await field.fill(answer.value.trim());
       })
       .catch((err: Error) => this.recorder.log("person-answer-unused", { id: raised.request.id, why: /page changed/.test(err.message) ? err.message : "the field could not be filled in" }))
-      .finally(() => {
+      .then(async () => {
+        await runtime.opening?.catch(() => {});
+        if (session.window || runtime.returning) return this.returnState(runtime);
         session.release();
         this.people.changed();
-      });
+      })
+      .catch((err: Error) => this.recorder.log("window-failed", { state: session.name, why: err.message.split("\n")[0] }));
     return raised.request;
   }
 }

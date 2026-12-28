@@ -50,7 +50,11 @@ export interface Lender {
   save(state: string): Promise<void>;
   /** Removes what was written down, and leaves the browser alone. */
   unsave(state: string): void;
-  settle(state: string): Promise<void>;
+  /**
+   * Stops the State's pages, and lets nothing of it out until `lent` is unset. Returns what they held in
+   * sessionStorage under these names.
+   */
+  stopPages(state: string, names: string[]): Promise<StoredValue[]>;
   /** Signs in while the loan goes on. `needsPerson` is called when that will take a while. Nobody is asked once it is `cancelled`. */
   signIn(state: string, needsPerson: () => void, cancelled: () => boolean): Promise<{ ok: boolean; detail: string }>;
   /** Takes back what a sign-in asks a person for. */
@@ -109,7 +113,7 @@ export class Loans {
     const session = this.host.find(state);
     const { config, name } = session;
     if (config.signIn === "static") throw new ConfigError(`${name} sends a fixed header. The scan can take it from the same secret.`);
-    if (config.signIn !== "form") throw new ConfigError(config.signIn ? "signing in by a person is not built yet (phase C3)" : `${name} has no session to lend`);
+    if (!config.signIn) throw new ConfigError(`${name} has no session to lend`);
     this.scopeIsOpen();
     if (session.owner !== "agent") throw new ConfigError(session.busy);
     // From here on the agent's calls for this State are refused. One that is running ends first.
@@ -290,28 +294,9 @@ export class Loans {
     return this.host.policy.scope.config.targets.map((t) => t.origin);
   }
 
-  /**
-   * Stops the State's pages. New requests are held back first and the running ones end, because an answer
-   * that is lost on the way can hold the next value of the session. Workers can outlive their pages, so the
-   * proxy lets nothing out afterwards either.
-   */
   private async stopPages(entry: Entry) {
-    const { loan, session } = entry;
-    if (!entry.tabs) {
-      const browser = await this.host.browser(loan.state);
-      let gone!: () => void;
-      session.pagesGone = new Promise<void>((done) => (gone = done));
-      session.lent = true;
-      try {
-        await this.host.settle(loan.state);
-        entry.tabs = await browser.sessionValues(this.origins, session.config.lend.sessionStorage);
-        await browser.blank();
-      } finally {
-        gone();
-        session.pagesGone = undefined;
-      }
-    }
-    session.lent = true;
+    entry.tabs ??= await this.host.stopPages(entry.loan.state, entry.session.config.lend.sessionStorage);
+    entry.session.lent = true;
   }
 
   /** Reads what makes up the State's session. */

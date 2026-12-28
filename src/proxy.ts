@@ -158,6 +158,7 @@ export class StateProxy {
     const permit = await policy.permit(
       { state: state.name, method: r.method, url, headers, body: sent, classified, how: state.how, ...(foreignCredential ? { foreignCredential } : {}) },
       !state.readOnly,
+      state.window && !call,
       async () => signingIn && !classified.kinds.has("destructive") && this.isSignInRequest(url, await r.body.getText().catch(() => "")),
     );
     if (!permit.allowed) return refuse(permit.rule);
@@ -184,7 +185,7 @@ export class StateProxy {
         }
 
     const body = await r.body.getDecodedBuffer().catch(() => undefined);
-    this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
+    this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : state.window ? "person" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
     this.scripts.set(r.id, r.url);
     this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: permit.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
     if (call) call.exchange = r.id;
