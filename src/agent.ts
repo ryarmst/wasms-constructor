@@ -3,8 +3,8 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
-import { join, resolve } from "node:path";
-import type { Duplex } from "node:stream";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getExtensionData, readTlsClientHello } from "read-tls-client-hello";
 import { ConfigError } from "./config.js";
 import type { Constructor } from "./constructor.js";
@@ -17,24 +17,35 @@ export const PORT = 4747;
 /** The longest address of a Unix socket that every system takes. */
 const LONGEST = 103;
 const HELLO_WITHIN = 10_000;
+const SERVER_NAME = 0;
 const ENCRYPTED_HELLO = 0xfe0d;
+/** How long the last words of a connection to the WASMS server may take. */
+const LAST_WORDS = 5000;
 
 export interface AgentOptions {
   /** A WASMS store, which the agent reads through `wasms mcp`. */
   store?: string | undefined;
   /** The program that serves it: a command, or a script for Node. */
   wasms?: string | undefined;
+  /** What else the agent must not get to change, such as the engagement. */
+  keepOut?: string[] | undefined;
   lookup?: Lookup | undefined;
 }
 
 export const agentFolder = (runFolder: string) => join(runFolder, "agent");
+
+/** The list that `up` leaves for the start of the container, outside the folder that the container sees. */
+export const keepOutFile = (runFolder: string) => join(runFolder, "keep-out.json");
+
+/** The file behind a command. */
+const programFile = (name: string) => (name.includes("/") ? resolve(name) : (process.env.PATH ?? "").split(delimiter).map((d) => join(d || ".", name)).find((f) => existsSync(f)));
 
 /**
  * Opens the folder that is mounted into the container. It holds the agent's
  * token and nothing that belongs to the operator. Through constructor.sock go
  * the MCP endpoint and tunnels to the model provider, and nothing else.
  */
-export async function openForAgent(c: Constructor, { store, wasms = process.env.WASMS_CLI || "wasms", lookup }: AgentOptions = {}): Promise<{ folder: string; close: () => Promise<void> }> {
+export async function openForAgent(c: Constructor, { store, wasms = process.env.WASMS_CLI || "wasms", keepOut = [], lookup }: AgentOptions = {}): Promise<{ folder: string; close: () => Promise<void> }> {
   const { hosts = [], localHosts = [] } = c.config.agent ?? {};
   const folder = agentFolder(c.folder);
   const sockets = { constructor: join(folder, "constructor.sock"), wasms: join(folder, "wasms.sock") };
@@ -83,6 +94,9 @@ export async function openForAgent(c: Constructor, { store, wasms = process.env.
     await close();
     throw err;
   }
+  // Also what runs outside the container for the agent: whoever changes that is outside.
+  const program = store === undefined ? undefined : programFile(wasms);
+  writeFileSync(keepOutFile(c.folder), JSON.stringify([c.folder, dirname(fileURLToPath(import.meta.url)), ...[...keepOut, ...(store === undefined ? [] : [store]), ...(program ? [program] : [])].map((p) => resolve(p))], null, 2), { mode: 0o600 });
   const servers = {
     constructor: { type: "http", url: `http://127.0.0.1:${PORT}/mcp`, headers: { Authorization: `Bearer ${c.tokens.agent}` } },
     ...(store === undefined ? {} : { wasms: { command: "node", args: ["/opt/fence/connect.mjs", `${INSIDE}/wasms.sock`] } }),
@@ -117,6 +131,7 @@ async function tunnel(dialer: Dialer, to: string, client: Socket, head: Buffer, 
   const timer = setTimeout(end, HELLO_WITHIN);
   try {
     const hello = await readTlsClientHello(client);
+    if (hello.extensions.filter((e) => e.id === SERVER_NAME).length > 1) throw new Error("the connection names more than one host");
     const named = getExtensionData(hello, "server_name")?.serverName;
     if (named?.toLowerCase() !== name) throw new Error(`the connection names ${named ?? "no host"}`);
     if (hello.extensions.some((e) => e.id === ENCRYPTED_HELLO)) throw new Error("the connection hides the name of its host");
@@ -132,15 +147,18 @@ async function tunnel(dialer: Dialer, to: string, client: Socket, head: Buffer, 
 }
 
 /** Starts `wasms mcp` for one connection, outside the container, so that the agent gets its answers and not its files. */
-function serveStore(client: Duplex, program: string, store: string, children: Set<() => void>, note: (why: string) => void) {
+function serveStore(client: Socket, program: string, store: string, children: Set<() => void>, note: (why: string) => void) {
   const [command, first] = /\.m?js$/.test(program) ? [process.execPath, [program]] : [program, []];
   if (children.size >= 8) return void client.destroy();
   const child = spawn(command, [...first, "mcp", "--store", store], { stdio: ["pipe", "pipe", "pipe"] });
+  let timer: NodeJS.Timeout | undefined;
   const end = () => {
+    clearTimeout(timer);
     children.delete(end);
     client.destroy();
     child.kill();
   };
+  const endSoon = () => (timer ??= setTimeout(end, LAST_WORDS).unref());
   children.add(end);
   let said = "";
   child.stderr.on("data", (d: Buffer) => (said = (said + d.toString()).slice(-500)));
@@ -151,9 +169,16 @@ function serveStore(client: Duplex, program: string, store: string, children: Se
   child.on("exit", (code) => {
     if (code) note(`it ended with ${code}: ${said.trim()}`);
   });
+  // Its place is free at once. The client may still be reading what it said.
+  child.on("close", () => {
+    children.delete(end);
+    if (client.destroyed) return;
+    endSoon();
+    client.end(end);
+  });
   child.stdin.on("error", end);
   // A client that has said everything still gets its answers. The server ends by itself when its input does.
-  client.on("error", end).on("close", end).on("end", () => setTimeout(end, 5000).unref());
+  client.on("error", end).on("close", end).on("end", endSoon);
   client.pipe(child.stdin);
   child.stdout.pipe(client);
 }

@@ -1,17 +1,18 @@
 // The test of step 6 of phase C3: from inside the container, only the MCP servers and the model provider can be reached.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect, type Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { Duplex } from "node:stream";
 import { connect as connectTls, createServer as createTlsServer, type Server } from "node:tls";
 import { promisify } from "node:util";
 import { generateCACertificate } from "mockttp";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { INSIDE, openForAgent } from "../src/agent.js";
 import type { Constructor } from "../src/constructor.js";
-import { containerArgs } from "../src/container.js";
+import { containerArgs, keptOut } from "../src/container.js";
 import { listen } from "../src/http.js";
 import { config, started, testServer, until, type TestServer } from "./app.js";
 
@@ -24,12 +25,13 @@ let c: Constructor;
 let http: Awaited<ReturnType<typeof listen>>;
 let agent: Awaited<ReturnType<typeof openForAgent>>;
 let socket: string;
+let store: string;
 
 const log = () => readFileSync(join(c.folder, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
 const portOf = (url: string) => Number(new URL(url).port);
 
-/** A stand-in for `wasms mcp`: says how it was started, then answers each line. */
-const WASMS = `process.stdout.write(JSON.stringify({ args: process.argv.slice(2), pid: process.pid }) + "\\n"); process.stdin.on("data", (d) => process.stdout.write("answer to " + d));`;
+/** A stand-in for `wasms mcp`: says how it was started, then answers each line. It fails while its store is broken. */
+const WASMS = `if (require("node:fs").existsSync(process.argv[4] + "/broken")) { process.stdout.write("last words"); process.exit(1); } process.stdout.write(JSON.stringify({ args: process.argv.slice(2), pid: process.pid }) + "\\n"); process.stdin.on("data", (d) => process.stdout.write("answer to " + d));`;
 
 beforeAll(async () => {
   const { key, cert } = await generateCACertificate({ subject: { commonName: "provider" } });
@@ -43,10 +45,10 @@ beforeEach(async () => {
   app = await testServer();
   c = await started(config(app, `agent: { hosts: [public.test], localHosts: ["llm.test:${providerPort}"] }`));
   http = await listen(c, 0);
-  const store = mkdtempSync(join(tmpdir(), "store-"));
+  store = mkdtempSync(join(tmpdir(), "store-"));
   writeFileSync(join(store, "store.sqlite"), "");
   writeFileSync(join(store, "wasms.js"), WASMS);
-  agent = await openForAgent(c, { store, wasms: join(store, "wasms.js"), lookup: async () => ["127.0.0.1"] });
+  agent = await openForAgent(c, { store, wasms: join(store, "wasms.js"), lookup: async () => ["127.0.0.1"], keepOut: [join(store, "e.yaml")] });
   socket = join(agent.folder, "constructor.sock");
 });
 afterEach(async () => {
@@ -75,6 +77,24 @@ const greet = (s: Socket, servername: string) =>
     let text = "";
     connectTls({ socket: s, servername, rejectUnauthorized: false }).on("data", (d) => (text += d)).on("error", () => {}).on("close", () => done(text || "closed"));
   });
+
+const helloFor = (servername: string) =>
+  new Promise<Buffer>((done) => {
+    const socket = new Duplex({ read() {}, write: (chunk: Buffer, _e, next) => (done(chunk), next()) });
+    connectTls({ socket, servername }).on("error", () => {});
+  });
+/** Adds a second server_name to a TLS greeting. */
+function withSecondName(hello: Buffer, name: string): Buffer {
+  const n = name.length;
+  const extension = Buffer.concat([Buffer.from([0, 0, 0, n + 5, 0, n + 3, 0, 0, n]), Buffer.from(name)]);
+  const out = Buffer.concat([hello, extension]);
+  let at = 5 + 4 + 2 + 32;
+  at += 1 + out[at]!;
+  at += 2 + out.readUInt16BE(at);
+  at += 1 + out[at]!;
+  for (const [offset, bytes] of [[3, 2], [6, 3], [at, 2]] as const) out.writeUIntBE(out.readUIntBE(offset, bytes) + extension.length, offset, bytes);
+  return out;
+}
 
 describe("the sockets for the agent", () => {
   it("serve the tools to the agent's token, and nothing of the operator's, whatever the token", async () => {
@@ -108,11 +128,17 @@ describe("the sockets for the agent", () => {
     expect(await greet((await tunnel(`llm.test:${providerPort}`)).socket, "shop.test")).toBe("closed");
     const { socket: plain } = await tunnel(`llm.test:${providerPort}`);
     plain.on("error", () => {});
+    const { socket: twice } = await tunnel(`llm.test:${providerPort}`);
+    twice.on("error", () => {});
+    const over = new Promise((done) => twice.on("close", done));
+    twice.write(withSecondName(await helloFor("llm.test"), "shop.test"));
+    twice.resume();
+    await over;
     const closed = new Promise((done) => plain.on("close", done));
     plain.write("GET / HTTP/1.1\r\nHost: llm.test\r\n\r\n");
     plain.resume();
     await closed;
-    expect(log().filter((l) => l.type === "agent-refused").map((l) => l.why)).toEqual(["the connection names shop.test", expect.any(String)]);
+    expect(log().filter((l) => l.type === "agent-refused").map((l) => l.why)).toEqual(["the connection names shop.test", "the connection names more than one host", expect.any(String)]);
     expect(log().some((l) => l.type === "agent-tunnel")).toBe(false);
   });
 
@@ -135,6 +161,21 @@ describe("the sockets for the agent", () => {
     });
   });
 
+  it("give a place back when the WASMS server ends first, also to a client that stays", async () => {
+    writeFileSync(join(store, "broken"), "");
+    const clients = Array.from({ length: 10 }, () => connect({ path: join(agent.folder, "wasms.sock"), allowHalfOpen: true }).on("error", () => {}));
+    let said = "";
+    clients[0]!.on("data", (d) => (said += d));
+    await until(() => log().filter((l) => l.type === "wasms-mcp").length >= 8);
+    await until(() => said === "last words");
+    rmSync(join(store, "broken"));
+    const late = connect(join(agent.folder, "wasms.sock")).on("error", () => {});
+    let text = "";
+    late.on("data", (d) => (text += d));
+    await until(() => text.includes('"pid"'));
+    for (const s of [...clients, late]) s.destroy();
+  });
+
   it("are for their owner, in a folder without anything of the operator's", async () => {
     expect(readdirSync(agent.folder).sort()).toEqual(["constructor.sock", "mcp.json", "wasms.sock"]);
     for (const [file, mode] of [["", 0o700], ["constructor.sock", 0o600], ["wasms.sock", 0o600], ["mcp.json", 0o600]] as const) expect(statSync(join(agent.folder, file)).mode & 0o777, file).toBe(mode);
@@ -145,8 +186,12 @@ describe("the sockets for the agent", () => {
 
   it("are refused where they would lead to the application, or cannot be made", async () => {
     const refused = (more: string, scope?: string) => () => config(app, more, undefined, scope);
-    expect(refused('agent: { localHosts: ["127.0.0.1:9999"] }')).toThrow("Use localhost");
+    expect(refused('agent: { localHosts: ["127.0.0.1:9999"] }')).toThrow("use a name");
     expect(refused(`agent: { localHosts: ["localhost:${app.port}"] }`)).toThrow("belongs to the application");
+    for (const [target, host] of [["http://[::1]:8081", "localhost:8081"], ["http://[::1]:8081", "a.localhost:8081"], ["http://0.0.0.0:8081", "localhost:8081"], ["http://127.0.0.1:8081", "localhost.:8081"], ["http://shop.test:8081", "shop.test.:8443"]]) expect(refused(`agent: { localHosts: ["${host}"] }`, `targets: [{ origin: "${target}" }]`), `${target} ${host}`).toThrow("belongs to the application");
+    for (const port of [0, 65536, 99999]) expect(refused(`agent: { hosts: ["llm.test:${port}"] }`), `${port}`).toThrow("no such port");
+    // A TLS greeting never names an address, so a tunnel to one could not work.
+    expect(refused('agent: { localHosts: ["192.168.1.5:8443"] }')).toThrow("use a name");
     expect(refused("agent: { hosts: [api.shop.example] }", 'targets: [{ origin: "https://api.shop.example" }]')).toThrow("belongs to the application");
     expect(refused("agent: { hosts: [idp.example] }", `targets: [{ origin: "${app.origin}" }], signIn: [idp.example]`)).toThrow("belongs to the application");
     await expect(openForAgent(c, { store: "/nowhere" })).rejects.toThrow("no WASMS store there");
@@ -168,8 +213,59 @@ describe("the container's arguments", () => {
     mkdirSync(join(top, "notes", "..run"));
     expect(() => containerArgs({ agent: join(folder, "agent"), work: join(top, "notes"), keepOut: [join(top, "notes", "..run")], env: [], terminal: false, command: [] })).toThrow("must not get");
     expect(args(join(top, "notes"))).toContain(`type=bind,src=${join(top, "notes")},dst=/work`);
+    expect(() => args(join(top, "secrets.yaml"))).toThrow("no such folder");
     expect(() => args(undefined, ["KEY=value"])).toThrow("the name of a variable");
     expect(args().join(" ")).toContain("--network none");
+  });
+});
+
+describe("a work folder is refused", () => {
+  let top: string;
+  const refuses = (work: string, ...keepOut: string[]) => {
+    try {
+      containerArgs({ agent: join(top, "run", "agent"), work: join(top, work), keepOut: keepOut.map((p) => join(top, p)), env: [], terminal: false, command: [] });
+      return false;
+    } catch (err) {
+      expect((err as Error).message).toContain("must not get");
+      return true;
+    }
+  };
+  beforeEach(() => {
+    top = realpathSync(mkdtempSync(join(tmpdir(), "links-")));
+    for (const d of ["run/agent", "real/sub", "other", "store/evidence"]) mkdirSync(join(top, d), { recursive: true });
+    symlinkSync(join(top, "real"), join(top, "link"));
+  });
+
+  it("through a link to the folder of a file that is not there yet", () => {
+    expect(refuses("link", "link/secrets.yaml")).toBe(true);
+    expect(refuses("real", "link/sub/deeper/secrets.yaml")).toBe(true);
+    expect(refuses("link/sub", "link/secrets.yaml")).toBe(false);
+  });
+
+  it("when what it holds is a link that the agent could replace", () => {
+    writeFileSync(join(top, "other", "e.yaml"), "");
+    symlinkSync("../other/e.yaml", join(top, "real", "e.yaml"));
+    symlinkSync(join(top, "other"), join(top, "real", "folder"));
+    expect(refuses("real", "real/e.yaml")).toBe(true);
+    expect(refuses("other", "real/e.yaml")).toBe(true);
+    expect(refuses("real", "link/folder/e.yaml")).toBe(true);
+    // The link leads to a file that is still to come.
+    symlinkSync("../other/later.yaml", join(top, "real", "later.yaml"));
+    expect(refuses("other", "link/later.yaml")).toBe(true);
+    expect(refuses("run", "real/e.yaml")).toBe(true);
+    expect(refuses("store", "real/e.yaml")).toBe(false);
+  });
+
+  it("when it is in what has to be kept out", () => expect(refuses("store/evidence", "store")).toBe(true));
+});
+
+describe("what `up` leaves for the start of the container", () => {
+  it("keeps the engagement, the store, the programs and the run out, and stays out itself", () => {
+    const list = keptOut(c.folder);
+    expect(list).toEqual([c.folder, join(process.cwd(), "src"), join(store, "e.yaml"), store, join(store, "wasms.js")]);
+    expect(statSync(join(c.folder, "keep-out.json")).mode & 0o777).toBe(0o600);
+    for (const work of [c.folder, store, process.cwd(), join(process.cwd(), "src")]) expect(() => containerArgs({ agent: agent.folder, work, keepOut: list, env: [], terminal: false, command: [] }), work).toThrow("must not get");
+    expect(() => containerArgs({ agent: agent.folder, work: join(process.cwd(), "docs"), keepOut: list, env: [], terminal: false, command: [] })).not.toThrow();
   });
 });
 
@@ -203,6 +299,7 @@ describe.runIf(docker)("from inside the container", () => {
         out.mcp = await get({ ...at, path: new URL(mcpServers.constructor.url).pathname, headers: { ...mcpServers.constructor.headers, "content-type": "application/json", accept: "application/json, text/event-stream" } }, ${JSON.stringify(INITIALIZE)});
         out.write = {};
         for (const f of ["${INSIDE}/x", "/opt/fence/enter.mjs", "/x", "/work/x", "/home/agent/x"]) try { fs.writeFileSync(f, ""); out.write[f] = "written"; } catch (e) { out.write[f] = e.code; }
+        out.sizes = ["/home/agent", "/tmp", "/work"].map((f) => { const s = fs.statfsSync(f); return (s.blocks * s.bsize) / 2 ** 20; });
         out.files = fs.readdirSync("${INSIDE}").sort();
         out.wasms = require("node:child_process").spawnSync(mcpServers.wasms.command, mcpServers.wasms.args, { input: "line\\n", timeout: 2000 }).stdout.toString();
         console.log(JSON.stringify(out));
@@ -215,6 +312,7 @@ describe.runIf(docker)("from inside the container", () => {
     expect(out).toMatchObject({ internet: "ENETUNREACH", udp: "ENETUNREACH", operator: 403, plain: 403, mcp: { status: 200, text: expect.stringContaining("wasms-constructor") } });
     expect(out.dns).not.toBe("FOUND");
     expect(out.write).toEqual({ [`${INSIDE}/x`]: "EROFS", "/opt/fence/enter.mjs": "EROFS", "/x": "EROFS", "/work/x": "written", "/home/agent/x": "written" });
+    expect(out.sizes).toEqual([512, 512, 1024]);
     expect(out.files).toEqual(["constructor.sock", "mcp.json", "wasms.sock"]);
     expect(out.wasms).toContain('"mcp","--store"');
     expect(app.hits).toEqual([]);

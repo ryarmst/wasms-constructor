@@ -12,7 +12,7 @@ import { analyze, type KnownScript } from "./analysis.js";
 import type { Approval } from "./approvals.js";
 import { ConfigError, loadConfig, parseConfig, withRule } from "./config.js";
 import { Constructor } from "./constructor.js";
-import { containerArgs, IMAGE } from "./container.js";
+import { containerArgs, IMAGE, keptOut } from "./container.js";
 import { listen } from "./http.js";
 import { Leads } from "./leads.js";
 import { exclusionsOf } from "./model.js";
@@ -88,7 +88,7 @@ async function up(file: string, { port, showBrowser, json, runDir, model, engage
     await c.stop();
     throw err;
   });
-  const agent = config.agent || wasms !== undefined ? await openForAgent(c, { store: wasms }).catch(async (err) => {
+  const agent = config.agent || wasms !== undefined ? await openForAgent(c, { store: wasms, keepOut: [...(file === "-" ? [] : [file]), resolve(dirname(file), config.secretsFile), ...(model ? [model] : [])] }).catch(async (err) => {
     await http.close();
     await c.stop();
     throw err;
@@ -143,12 +143,10 @@ async function readSecret(prompt: string): Promise<string> {
 
 /** Starts a harness in the container, and ends as it does. */
 async function agent(file: string, { runDir, ...options }: { runDir?: string | undefined; work?: string | undefined; env: string[]; image?: string | undefined; command: string[] }) {
-  const isFolder = statSync(file).isDirectory();
-  const config = isFolder ? undefined : parseConfig(readFileSync(file, "utf8"), file);
-  const folder = runDir ? resolve(runDir) : config ? folderOf(file, config.name) : resolve(file);
+  const folder = resolve(runDir ?? folderIn(file));
   const sockets = agentFolder(folder);
   if (!existsSync(join(sockets, "constructor.sock"))) throw new ConfigError(`${folder}: nothing is open for an agent here. Start it with \`wasms-constructor up\`, and with "agent" in the engagement.`);
-  const args = containerArgs({ ...options, agent: sockets, keepOut: [folder, ...(config ? [resolve(file), resolve(dirname(file), config.secretsFile)] : [])], terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY) });
+  const args = containerArgs({ ...options, agent: sockets, keepOut: [file, ...keptOut(folder)], terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY) });
   const image = options.image ?? IMAGE;
   const found = spawnSync("docker", ["image", "inspect", image], { encoding: "utf8" });
   if (found.error) throw new ConfigError("docker could not be started");

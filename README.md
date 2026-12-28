@@ -132,8 +132,10 @@ Name the model provider in `engagement.yaml`:
 ```yaml
 agent:
   hosts: [api.anthropic.com]
-  # localHosts: ["localhost:8443"] # a model or gateway on this machine or in a private network, over TLS
+  # localHosts: ["localhost:8443"] # a model or gateway on this machine or in a private network
 ```
+
+Both lists take names, not addresses, and both need TLS. A local model server that speaks plain HTTP, as Ollama and vLLM do by default, needs a proxy with TLS in front of it.
 
 Start the constructor, and then the agent in a second terminal:
 
@@ -148,15 +150,18 @@ node dist/cli.js agent engagement.yaml --env ANTHROPIC_API_KEY
 | Option of `agent` | Does |
 | --- | --- |
 | `--env <NAME>` | Passes on a variable from your environment, such as the key of the model provider. Can be repeated. |
-| `--work <folder>` | Gives the agent a folder of yours to read and change, as `/work`. A folder that holds the engagement, the secrets or the run is refused. If you name the run folder in place of the engagement, only the run is checked. Without it, `/work` is empty and lost at the end. |
+| `--work <folder>` | Gives the agent a folder of yours to read and change, as `/work`. It is refused if it holds or lies in something that must stay out of the agent's hands: the engagement, the secrets, the run, the store, the model given with `--model`, the `wasms` command or the constructor itself. Without `--work`, `/work` is empty, holds up to 1 GB and is lost at the end. |
 | `--image <name>` | Uses another image. Base it on the stage `fence` of `container/Dockerfile`. |
 | `-- <command>` | Starts something else than Claude Code. The file `/run/constructor/mcp.json` tells a harness how to connect. |
 
 `--wasms` runs the `wasms` command outside the container. `WASMS_CLI` names another path for it.
 
+The container gets at most 4 GB of memory.
+
 What the container does not prevent:
 
 - What the agent sees goes to the model provider. A provider with tools of its own that fetch web pages is also a way to public addresses. Turn those tools off in your account if it lets you.
+- With `--work`, the agent can change programs and settings in that folder. Look at them before you run them outside.
 - It shares the kernel with your machine, as every container does.
 - The agent cannot open files of the run folder. Import captures with `wasms import har` outside.
 

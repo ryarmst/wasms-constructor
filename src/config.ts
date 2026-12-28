@@ -107,7 +107,9 @@ const Scope = z.strictObject({
 const hostPort = z
   .string()
   .regex(/^[a-z0-9.-]+(:\d{1,5})?$/, "use a lower-case host name, with a port if it is not 443")
-  .transform((s) => ({ host: s.split(":")[0]!, port: Number(s.split(":")[1] ?? 443) }));
+  .transform((s) => ({ host: s.split(":")[0]!, port: Number(s.split(":")[1] ?? 443) }))
+  .refine((h) => h.port >= 1 && h.port <= 65535, "no such port")
+  .refine((h) => !/^[\d.]+$/.test(h.host), "use a name, such as localhost for this machine: a TLS connection does not name an address");
 
 /** What an agent in the container reaches besides the MCP servers. Without this the constructor opens nothing for one. */
 const Agent = z.strictObject({
@@ -138,12 +140,13 @@ const Config = z.strictObject({
   states: z.array(State).min(1).refine((s) => new Set(s.map((x) => x.name.toLowerCase())).size === s.length, "State names must differ"),
 }).superRefine((c, ctx) => {
   // A tunnel to the application would be the way around the rules that the container is there to close.
-  const loopback = (h: string) => /^(localhost|127\..*|.*\.localhost)$/.test(h);
-  const targets = c.scope.targets.map((t) => new URL(t.origin)).map((u) => ({ host: u.hostname, port: Number(u.port || (u.protocol === "https:" ? 443 : 80)) }));
-  for (const { host, port } of [...(c.agent?.hosts ?? []), ...(c.agent?.localHosts ?? [])]) {
+  const bare = (h: string) => h.replace(/\.$/, "");
+  const loopback = (h: string) => /^(localhost|.*\.localhost|127\..*|0\.0\.0\.0|\[::1?\]|\[::ffff:7f.*\])$/.test(h);
+  const targets = c.scope.targets.map((t) => new URL(t.origin)).map((u) => ({ host: bare(u.hostname), port: Number(u.port || (u.protocol === "https:" ? 443 : 80)) }));
+  for (const { host: written, port } of [...(c.agent?.hosts ?? []), ...(c.agent?.localHosts ?? [])]) {
+    const host = bare(written);
     const same = targets.some((t) => (loopback(host) ? loopback(t.host) && t.port === port : t.host === host));
-    if (/^127\./.test(host)) ctx.addIssue({ code: "custom", path: ["agent"], message: `${host} is the container itself for the agent. Use localhost for this machine.` });
-    if (same || c.scope.signIn.includes(host)) ctx.addIssue({ code: "custom", path: ["agent"], message: `${host} belongs to the application, and the agent must not reach that past the rules` });
+    if (same || c.scope.signIn.some((h) => bare(h) === host)) ctx.addIssue({ code: "custom", path: ["agent"], message: `${host} belongs to the application, and the agent must not reach that past the rules` });
   }
 });
 

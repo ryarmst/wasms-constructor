@@ -229,8 +229,9 @@ A small program starts first in the container. It refuses to go on if there is a
 | --- | --- |
 | A host of the model provider that is the application | The engagement is refused when a host under `agent` is a target or a sign-in host |
 | A provider's name that points to this machine | `hosts` need a public address, `localHosts` a local one |
-| Another site behind the provider's CDN | The TLS greeting has to name the same host, in the open. A different `Host` header inside the connection cannot be seen, and is left to the CDN. |
-| The engagement, the secrets or the tokens in the agent's work folder | `agent` refuses to mount a folder that contains them or belongs to the run |
+| Another site behind the provider's CDN | The TLS greeting has to name the same host, once and in the open. So a local model needs TLS too. A different `Host` header inside the connection cannot be seen, and is left to the CDN. |
+| The engagement, the secrets, the tokens, the store or a program that runs outside, in the agent's work folder | `up` lists them in `keep-out.json`, which the container does not see. `agent` refuses a folder that contains one of them, lies in one, or contains a link on the way to one. |
+| The memory of the host | The container gets 4 GB, and its folders in memory 2 GB of that |
 | An image of the same name in a registry | Docker is told never to fetch one |
 
 Three things stay open. The provider sees what the agent sees, and its own tools for fetching pages reach public addresses. The container shares the kernel of its host. And `wasms mcp` only reads today, so captures are imported outside until WASMS can write through it (L2).
