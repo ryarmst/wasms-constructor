@@ -72,7 +72,7 @@ When the agent or you ask for a sign-in, a browser window opens on that display 
 
 If the window seems stuck, look at the request on the web page. It lists the hosts that were blocked. A CAPTCHA, for example, needs the hosts of its provider under `signIn`. These hosts are open only while the State signs in, and their traffic is not recorded. A password typed into a page of a target host is recorded, as with form sign-in.
 
-**Take over** opens the page of any State in a window for you. The agent works with other States until you press **Hand back**, and is then told which requests you sent. The same window helps when the agent asks you to do something on a page.
+**Take over** opens the page of any State in a window for you. The agent works with other States until you press **Hand back**, and is then told which requests you sent. Quitting the browser hands the State back too; closing only the window does not. The same window helps when the agent asks you to do something on a page.
 
 | In your window | |
 | --- | --- |

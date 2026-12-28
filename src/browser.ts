@@ -111,7 +111,12 @@ export class StateBrowser {
       for (const page of this.context.pages()) {
         const origin = URL.canParse(page.url()) ? new URL(page.url()).origin : "";
         if (!origins.includes(origin)) continue;
-        const values = await page.evaluate((names) => (names ?? Object.keys(sessionStorage)).map((n) => [n, sessionStorage.getItem(n)] as const), names);
+        const read = () => page.evaluate((names) => (names ?? Object.keys(sessionStorage)).map((n) => [n, sessionStorage.getItem(n)] as const), names);
+        // A tab may be between two pages, or closed off by a sandbox. The others count all the same.
+        const values = await read().catch(read).catch(() => {
+          this.recorder.log("storage-unread", { state: this.state, origin });
+          return [];
+        });
         for (const [name, value] of values) if (value !== null) found.set(`${origin} ${name}`, { origin, area: "session", name, value });
       }
     return [...found.values()];

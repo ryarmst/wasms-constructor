@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hasDisplay } from "../src/browser.js";
+import { hasDisplay, StateBrowser } from "../src/browser.js";
 import type { Constructor, Options } from "../src/constructor.js";
 import { listen } from "../src/http.js";
 import type { Lent, Loan } from "../src/loans.js";
@@ -44,6 +44,7 @@ async function withProvider() {
       const user = sessions.get(/sid=([\w-]+)/.exec(cookie)?.[1] ?? "");
       if (path === "/api/me") return user ? send(200, user) : send(401, "no");
       if (path === "/open") return send(200, `<p id="tab"></p><button onclick="fetch('/api/items/1', { method: 'DELETE' })">Delete</button><button id="ask" onclick="document.title = confirm('Sure?')">Ask</button><script>sessionStorage.step ??= "one"; localStorage.cart ??= "tea"; tab.textContent = sessionStorage.step + localStorage.cart</script>`, { "set-cookie": "seen=1; Path=/" });
+      if (path === "/sandboxed") return send(200, "<p>closed off</p>", { "content-security-policy": "sandbox allow-scripts" });
       if (path === "/away") return send(200, `<a href="${app.idp}/authorize">sign in</a>`);
       if (path.startsWith("/api/") || path === "/approve/7") return send(200, "{}");
       return user ? send(200, `<h1>Hello ${user}</h1>`) : send(302, "", { location: `${app.idp}/authorize` });
@@ -346,6 +347,122 @@ describe("taking a State over", () => {
     await until(() => anonymous().owner === "agent");
     expect(anonymous().window).toBe(false);
   }, 40_000);
+});
+
+describe("what the review of the window found", () => {
+  const signedIn = async () => {
+    await c.signIn("Sam");
+    await atProvider();
+    await done();
+    await until(() => sam().owner === "agent");
+  };
+  const quit = async (state: string) => (await c.personsPage(state)).context().browser()!.close();
+
+  it("hands back once, however often it is asked", async () => {
+    await open();
+    await api("/take-over", { state: "Anonymous" });
+    const first = api("/hand-back", { state: "Anonymous" });
+    await new Promise((r) => setTimeout(r, 150));
+    const second = api("/hand-back", { state: "Anonymous" });
+    let taken = false;
+    const release = anonymous().release.bind(anonymous());
+    let releases = 0;
+    anonymous().release = () => {
+      releases++;
+      release();
+      // Someone else takes it at once.
+      if (!taken) {
+        taken = true;
+        void anonymous().take("engine");
+      }
+    };
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+    expect(releases).toBe(1);
+    expect(anonymous().owner).toBe("engine");
+    release();
+  }, 20_000);
+
+  it("hands a State back when its person quits the browser", async () => {
+    await open();
+    await signedIn();
+    await api("/take-over", { state: "Sam" });
+    await quit("Sam");
+    await until(() => sam().owner === "agent");
+    expect(sam()).toMatchObject({ window: false, session: "signed in" });
+    expect(await c.send({ state: "Sam", method: "GET", url: "/api/me" })).toMatchObject({ status: 200 });
+    // What the agent asked for stays open: the window can be shown again, or the request answered.
+    await c.inPage("Anonymous", "test", (p) => p.goto(`${app.origin}/open`));
+    const request = await c.askPerson("Anonymous", "act", "Solve the puzzle");
+    await api("/window", { state: "Anonymous" });
+    await quit("Anonymous");
+    await new Promise((r) => setTimeout(r, 600));
+    expect(c.people.open.map((r) => r.id)).toEqual([request.id]);
+    expect(await api("/window", { state: "Anonymous" })).toMatchObject({ status: 200 });
+    await done(request.id);
+    await until(() => anonymous().owner === "agent");
+  }, 40_000);
+
+  it.runIf(hasDisplay())("goes on after the only browser was quit, as with --show-browser", async () => {
+    await open("checkUrl: /api/me", { headless: false });
+    await c.inPage("Anonymous", "test", (p) => p.goto(`${app.origin}/open`));
+    await c.signIn("Sam");
+    await quit("Sam");
+    await until(() => sam().owner === "agent");
+    expect(sam()).toMatchObject({ session: "failed", detail: "the person request was cancelled" });
+    expect((await c.inPage("Anonymous", "test", (p) => p.goto(`${app.origin}/open`))).requests).toContain("GET /open 200");
+  }, 30_000);
+
+  it("keeps the State and its page when the window cannot be opened", async () => {
+    await open();
+    await c.inPage("Anonymous", "test", async (p) => {
+      await p.goto(`${app.origin}/open`);
+      await p.evaluate(() => (sessionStorage.step = "two"));
+    });
+    const real = StateBrowser.open;
+    StateBrowser.open = async () => Promise.reject(new Error("no more windows"));
+    try {
+      expect(await api("/take-over", { state: "Anonymous" })).toMatchObject({ status: 409, error: expect.stringContaining("could not be opened") });
+      // The first use of Sam's browser fails as well.
+      await expect(c.send({ state: "Sam", method: "GET", url: "/api/me" })).rejects.toThrow("no more windows");
+    } finally {
+      StateBrowser.open = real;
+    }
+    expect(anonymous()).toMatchObject({ owner: "agent", window: false, lent: false });
+    const { page } = await c.inPage("Anonymous", "test", (p) => p.goto(`${app.origin}/open`));
+    expect(await page.textContent("#tab")).toBe("twotea");
+    expect(await c.send({ state: "Sam", method: "GET", url: "/api/me" })).toMatchObject({ status: 401 });
+  }, 30_000);
+
+  it("sends and refuses no check while the run is paused", async () => {
+    await open();
+    await signedIn();
+    await api("/take-over", { state: "Sam" });
+    await api("/run", { action: "pause" });
+    await api("/hand-back", { state: "Sam" });
+    expect(c.policy.refusals.filter((r) => r.url.includes("/api/me"))).toEqual([]);
+  }, 30_000);
+
+  it("takes a State over although one of its tabs cannot be read", async () => {
+    await open();
+    await c.inPage("Anonymous", "test", async (p) => {
+      await p.goto(`${app.origin}/sandboxed`);
+    });
+    expect(await api("/take-over", { state: "Anonymous" })).toMatchObject({ status: 200 });
+    expect(log().some((l) => l.type === "storage-unread")).toBe(true);
+  }, 20_000);
+
+  it("names the hosts that were blocked before the person was asked again", async () => {
+    await open();
+    await c.signIn("Sam");
+    await (await c.personsPage("Sam")).waitForSelector("[name=user]");
+    const blocked = async () => ((await api("/state")) as unknown as Answer["state"]).requests[0]!.blocked;
+    expect(await blocked()).toEqual(["cdn.test"]);
+    const first = asked().id;
+    await done(first);
+    await until(() => c.people.open.some((r) => r.id !== first));
+    expect(await blocked()).toEqual(["cdn.test"]);
+  }, 20_000);
 });
 
 it("offers all of it on the web page", async () => {

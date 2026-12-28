@@ -25,6 +25,8 @@ export class StateSession {
   window = false;
   /** What a person did with the State when they last had it. */
   handedBack?: { at: number; requests: string[] };
+  /** When the running or last sign-in began. */
+  signInSince = 0;
   codesUsed = 0;
   /** The tool that is running, recorded as how its requests were found. */
   how = "page";

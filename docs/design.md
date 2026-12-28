@@ -408,6 +408,7 @@ Two parties using one session interfere with each other: one signs out, uses up 
 - While a session is [lent](#lending-a-session), the agent's calls for that State return `busy`.
 - When the person hands the State back, the constructor checks the session and tells the agent which requests the person made, since data may have changed.
 - When the agent asks for something that has to be done on a page, such as a CAPTCHA, the person can open that page in the window. Their answer hands the State back.
+- When the person quits the browser, a State they had taken over is handed back. A request from the agent stays open, since the window can be shown again.
 
 People should test with accounts of their own. Some applications allow one session per account, and an account's data changes under both testers. If an account is shared, the person takes the State over first.
 

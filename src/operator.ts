@@ -59,7 +59,9 @@ export const isAction = (path: string): path is Path => Object.hasOwn(actions, p
 /** Hosts that the page of a sign-in asked for and did not get. Without them it often cannot go on, and nothing on it says so. */
 function blocked(c: Constructor, r: PersonRequest): string[] {
   if (r.kind !== "sign-in") return [];
-  return [...new Set(c.policy.refusals.filter((x) => x.state === r.state && x.at >= r.created && x.rule.includes("is not in scope")).map((x) => new URL(x.url).hostname))].slice(0, 20);
+  // The person may be asked more than once for one sign-in.
+  const since = c.sessions.find((s) => s.name === r.state)!.signInSince;
+  return [...new Set(c.policy.refusals.filter((x) => x.state === r.state && x.at >= since && x.rule.includes("is not in scope")).map((x) => new URL(x.url).hostname))].slice(0, 20);
 }
 
 /** Everything the web page shows, apart from the log. */

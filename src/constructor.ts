@@ -71,6 +71,8 @@ interface Runtime {
   windowed?: boolean;
   /** Settles when the window for a person is open. */
   opening?: Promise<void> | undefined;
+  /** Settles when a person has given the State back. */
+  returning?: Promise<void> | undefined;
   takenAt?: number;
 }
 
@@ -102,9 +104,9 @@ export class Constructor {
   private readonly states = new Map<string, Runtime>();
   private readonly channels = new Map<string, Promise<void>>();
   private readonly dialer: Dialer;
-  private chromium?: Browser;
-  /** The browser with the windows for a person. It starts when the first one is needed. */
-  private windows: Promise<Browser> | undefined;
+  /** The agent's browser, and the one with the windows for a person, which starts when the first one is needed. */
+  private readonly browsers = new Map<"agent" | "windows", Promise<Browser>>();
+  private stopping = false;
 
   constructor(
     readonly config: Config,
@@ -190,16 +192,17 @@ export class Constructor {
         session.detail = "restored from the last run, not checked";
       }
     }
-    this.chromium = await launch(this.options.headless ?? true);
+    await this.browserFor(false);
     this.recorder.log("start", { name: this.config.name, scope: { hash: this.policy.scope.hash, ...this.config.scope, exclude: this.policy.scope.exclusions }, states: this.config.states.map((s) => s.name) });
   }
 
   async stop() {
+    this.stopping = true;
     this.people.close();
     this.policy.approvals.release();
     // Closing the browser ends the sign-ins that a loan may be waiting for.
     const loans = this.loans.stop();
-    await Promise.all([this.chromium?.close(), this.windows?.then((w) => w.close()).catch(() => {})]);
+    await Promise.all([...this.browsers.values()].map((b) => b.then((x) => x.close()).catch(() => {})));
     let timer!: NodeJS.Timeout;
     await Promise.race([loans, new Promise((done) => (timer = setTimeout(done, 5000)))]);
     clearTimeout(timer);
@@ -225,16 +228,18 @@ export class Constructor {
   }
 
   private browserOf(runtime: Runtime): Promise<StateBrowser> {
-    return (runtime.browser ??= (async () => {
-      const file = this.sessionFile(runtime.session);
-      const saved = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as StorageState) : undefined;
-      return this.newBrowser(runtime, saved);
-    })());
+    if (runtime.browser) return runtime.browser;
+    const file = this.sessionFile(runtime.session);
+    const opening = (async () => this.newBrowser(runtime, runtime.windowed ?? false, existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as StorageState) : undefined))();
+    // The next use tries again.
+    opening.catch(() => {
+      if (runtime.browser === opening) delete runtime.browser;
+    });
+    return (runtime.browser = opening);
   }
 
-  private async newBrowser({ session, proxy, windowed = false }: Runtime, storageState: StorageState | undefined): Promise<StateBrowser> {
-    const browser = windowed ? await this.windowBrowser() : this.chromium!;
-    return StateBrowser.open(browser, session.name, proxy.access, this.recorder, { storageState, window: windowed, attended: () => session.window });
+  private async newBrowser({ session, proxy }: Runtime, window: boolean, storageState: StorageState | undefined): Promise<StateBrowser> {
+    return StateBrowser.open(await this.browserFor(window), session.name, proxy.access, this.recorder, { storageState, window, attended: () => session.window });
   }
 
   /** Whether a person could see a window here. */
@@ -242,25 +247,41 @@ export class Constructor {
     return this.options.hiddenWindows || hasDisplay();
   }
 
-  private windowBrowser(): Promise<Browser> {
-    if (this.options.headless === false) return Promise.resolve(this.chromium!);
-    if (this.windows) return this.windows;
-    const starting = launch(this.options.hiddenWindows ?? false).then((browser) => {
+  /** With --show-browser there is one browser for both. */
+  private browserFor(window: boolean): Promise<Browser> {
+    const shown = this.options.headless === false;
+    const kind = window && !shown ? "windows" : "agent";
+    const known = this.browsers.get(kind);
+    if (known) return known;
+    if (this.stopping) return Promise.reject(new Error("the run stopped"));
+    const starting = launch(kind === "agent" ? !shown : (this.options.hiddenWindows ?? false)).then((browser) => {
       browser.on("disconnected", () => {
-        if (this.windows !== starting) return;
-        // A person quit it. The next use starts it again with the sessions that were saved.
-        this.windows = undefined;
-        for (const runtime of this.states.values()) {
-          if (!runtime.windowed) continue;
-          delete runtime.browser;
-          if (runtime.session.owner === "sign-in") this.people.cancel(runtime.session.name);
-        }
-        this.changed();
+        this.browsers.delete(kind);
+        if (!this.stopping) this.browserGone(shown || kind === "windows", shown || kind === "agent");
       });
       return browser;
     });
-    starting.catch(() => (this.windows = undefined));
-    return (this.windows = starting);
+    starting.catch(() => this.browsers.delete(kind));
+    this.browsers.set(kind, starting);
+    return starting;
+  }
+
+  /** A person quit a browser, or it crashed. The next use starts it again with the sessions that were saved. */
+  private browserGone(windows: boolean, others: boolean) {
+    this.recorder.log("browser-gone", { windows });
+    for (const runtime of this.states.values()) {
+      if (!(runtime.windowed ? windows : others)) continue;
+      const { session } = runtime;
+      delete runtime.browser;
+      if (session.owner === "sign-in") this.people.cancel(session.name);
+      // What the agent asked for stays open. The person can show the window again, or answer.
+      if (session.owner === "person" && session.window && !this.askedFor(session)) void this.returnState(runtime).catch(() => {});
+    }
+    this.changed();
+  }
+
+  private askedFor({ name }: StateSession): PersonRequest | undefined {
+    return this.people.open.find((r) => r.state === name);
   }
 
   /** Wakes whoever waits for a person. */
@@ -568,6 +589,7 @@ export class Constructor {
     const { session } = runtime;
     const { config } = session;
     session.session = "waiting";
+    session.signInSince = Date.now();
 
     let raised!: (r: PersonRequest) => void;
     const needsPerson = new Promise<{ done: false; request?: PersonRequest }>((done) => (raised = (request) => done({ done: false, request })));
@@ -702,6 +724,7 @@ export class Constructor {
     try {
       await this.openWindow(runtime);
     } catch (err) {
+      session.window = false;
       session.release();
       throw err;
     } finally {
@@ -716,19 +739,33 @@ export class Constructor {
     const { session } = runtime;
     if (session.window) return (await this.browserOf(runtime)).show(new URL(session.owner === "sign-in" ? session.config.loginUrl : "/", this.origin).href);
     if (!this.canShow) throw new ConfigError(NO_DISPLAY);
-    if (session.owner !== "person" || !this.people.open.some((r) => r.state === session.name && r.kind === "act")) throw new ConfigError(`${session.name} has no window. Take it over first.`);
+    if (session.owner !== "person" || this.askedFor(session)?.kind !== "act") throw new ConfigError(`${session.name} has no window. Take it over first.`);
     await this.openWindow(runtime);
   }
 
   /** The person is done. What they did is told to the agent, since data may have changed. */
   async handBack(name: string) {
     const runtime = this.states.get(name.toLowerCase());
+    await runtime?.opening?.catch(() => {});
+    if (runtime?.returning) return runtime.returning;
     if (runtime?.session.owner !== "person" || !runtime.session.window) throw new ConfigError(`${name} was not taken over`);
-    const { session } = runtime;
-    if (this.people.open.some((r) => r.state === session.name)) throw new ConfigError(`answer the request for ${session.name}, which hands it back`);
-    await this.endWindow(runtime);
-    session.release();
-    this.changed();
+    if (this.askedFor(runtime.session)) throw new ConfigError(`answer the request for ${runtime.session.name}, which hands it back`);
+    await this.returnState(runtime);
+  }
+
+  /** Whoever asks for it while it is on its way gets the same return. A second one could take the State from its next owner. */
+  private returnState(runtime: Runtime): Promise<void> {
+    return (runtime.returning ??= (async () => {
+      const { session } = runtime;
+      try {
+        await this.endWindow(runtime);
+      } finally {
+        session.window = false;
+        runtime.returning = undefined;
+        session.release();
+        this.changed();
+      }
+    })());
   }
 
   private openWindow(runtime: Runtime): Promise<void> {
@@ -744,19 +781,21 @@ export class Constructor {
   /** The page is opened again at its address, with the cookies and storage it had. What it kept only in memory is lost. */
   private async moveToWindow(runtime: Runtime) {
     const { session } = runtime;
-    await this.windowBrowser();
     let start = `${this.origin}/`;
     if (!runtime.windowed && runtime.browser) {
       const old = await runtime.browser;
       const { address } = old;
       try {
         const tabs = await this.stopPages(runtime);
-        const saved = await old.context.storageState();
-        delete runtime.browser;
-        await old.context.close();
+        const next = await this.newBrowser(runtime, true, await old.context.storageState());
+        await next.putStorage(tabs).catch(async (err: Error) => {
+          await next.context.close();
+          throw err;
+        });
+        // Only now is the old one not needed any more.
+        runtime.browser = Promise.resolve(next);
         runtime.windowed = true;
-        const browser = await (runtime.browser = this.newBrowser(runtime, saved));
-        await browser.putStorage(tabs);
+        await old.context.close();
       } finally {
         session.lent = false;
       }
@@ -788,7 +827,8 @@ export class Constructor {
         session.session = "none";
         rmSync(this.sessionFile(session), { force: true });
       }
-      if (session.session === "signed in") await this.saveSession(runtime).catch(() => {});
+      // After the browser was quit, the saved session is the newest there is, unless the check went well with it.
+      if (session.session === "signed in" && (open || valid)) await this.saveSession(runtime).catch(() => {});
     }
     session.handedBack = { at: Date.now(), requests: this.recorder.recent.filter((r) => r.state === session.name && r.by === "person" && r.at >= takenAt).map((r) => r.line) };
     this.recorder.log("handed-back", { state: session.name, requests: session.handedBack.requests.length, session: session.session });
@@ -923,14 +963,11 @@ export class Constructor {
       .catch((err: Error) => this.recorder.log("person-answer-unused", { id: raised.request.id, why: /page changed/.test(err.message) ? err.message : "the field could not be filled in" }))
       .then(async () => {
         await runtime.opening?.catch(() => {});
-        if (session.window) await this.endWindow(runtime);
-      })
-      .catch((err: Error) => this.recorder.log("window-failed", { state: session.name, why: err.message.split("\n")[0] }))
-      .finally(() => {
-        session.window = false;
+        if (session.window) return this.returnState(runtime);
         session.release();
         this.people.changed();
-      });
+      })
+      .catch((err: Error) => this.recorder.log("window-failed", { state: session.name, why: err.message.split("\n")[0] }));
     return raised.request;
   }
 }

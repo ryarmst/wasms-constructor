@@ -5,7 +5,8 @@ import { connect, isIP, type AddressInfo, type Socket } from "node:net";
 import { addressKind } from "./address.js";
 
 export type Lookup = (host: string) => Promise<string[]>;
-export type Reach = "target" | "external" | "refuse";
+/** target: a target of the engagement. local: another host that has to have a local address. external: one that has to have a public address. */
+export type Reach = "target" | "local" | "external" | "refuse";
 
 export class DialError extends Error {}
 
@@ -37,7 +38,7 @@ export class Dialer {
     if (reach === "refuse") throw refuse("not in scope");
     const addresses = isIP(host) ? [host] : await this.lookup(host).catch(() => []);
     if (!addresses.length) throw new DialError(`${host}: no address found`);
-    const wanted = reach === "target" ? "local" : "public";
+    const wanted = reach === "external" ? "public" : "local";
     const address = addresses.find((a) => addressKind(a) === wanted);
     if (!address) throw refuse(`${addresses[0]} is not a ${wanted} address`);
     return new Promise((done, fail) => {

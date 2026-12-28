@@ -82,8 +82,7 @@ export class Policy {
   reach(host: string, port: number): Reach {
     host = bare(host).toLowerCase();
     if (this.targets.some((t) => t.host === host && t.port === port)) return "target";
-    // A local sign-in host has to have a local address, as a target does.
-    if (this.config.scope.localSignIn.includes(host)) return "target";
+    if (this.config.scope.localSignIn.includes(host)) return "local";
     return this.config.scope.signIn.includes(host) || this.isAssetHost(host) ? "external" : "refuse";
   }
 
