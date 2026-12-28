@@ -2,7 +2,7 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check and the handling of secrets of C3. **Use it on local test applications only:** approvals, the web page and the container setup are still missing.
+The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check, the handling of secrets and the operator interface of C3. **Use it on local test applications only:** the container setup is still missing.
 
 ## Run it
 
@@ -18,17 +18,50 @@ Copy [`examples/shopfront.yaml`](examples/shopfront.yaml), set the target and th
 node dist/cli.js up engagement.yaml
 ```
 
-It prints the command that adds it to Claude Code. The agent also needs `wasms mcp`, to hold the model.
+It prints the address of its web page and the command that adds it to Claude Code. The agent also needs `wasms mcp`, to hold the model.
 
-When a sign-in needs a person, the request appears in the terminal. Answer it from a second one, which reads the code without showing it:
+## Watch and decide
+
+The address of the web page contains the operator token, so keep it from the agent. The page shows what waits for you, the States, the scope, the rules and the log. It can pause, resume and stop the run.
+
+A request that matches an `ask` rule waits up to 8 seconds for your decision while the page is visible. After that, or when nobody is watching, it is refused and stays on the page. The agent sees your later decision in `status` and tries again.
+
+| Choice | Covers |
+| --- | --- |
+| Allow once | This request, one time |
+| Allow for this run | This request, with the same values, until the run stops |
+| Always allow | Every request that fits a new rule, whatever its State, query and body. The page shows the rule first. It is added to `engagement.yaml`. |
+| Refuse | This request, for the rest of the run |
+
+"This request" means the same State, method, address, headers and body. Fields that change each time, such as a CSRF token, may differ, and the page names them. A request too large to show cannot be approved.
+
+Changes to the rules and exclusions on the page hold for this run. Nothing on the page can widen the scope, except that you can allow asset hosts when `unlistedAssets` is `ask`.
+
+With `unattended: pause` in `engagement.yaml`, the run pauses when a request needs approval and nobody is watching. The default, `continue`, leaves the request in the queue.
+
+The terminal can do the same for single requests. `answer` reads a code without showing it:
+
+```bash
+node dist/cli.js requests engagement.yaml
+```
+
+```bash
+node dist/cli.js approve engagement.yaml <id>
+```
 
 ```bash
 node dist/cli.js answer engagement.yaml <id>
 ```
 
+`approve` allows once, unless it gets `--for-run`, `--always` or `--refuse`.
+
+## Options
+
 | Option | Does |
 | --- | --- |
-| `--port <n>` | Uses another port than 4747. Give the same one to `answer` and `requests`. |
+| `--port <n>` | Uses another port than 4747. Give the same one to `answer`, `approve` and `requests`. |
+| `--run-dir <folder>` | Uses another run folder than `runs/<name>` |
+| `--json` | Prints one line of JSON when ready (port, run folder, token file, hash of the scope), and everything else to standard error |
 | `--show-browser` | Shows the browser windows |
 | `--model <folder>` | Also refuses what this WASMS application folder leaves out. `--engagement <name>` chooses one if it has several. |
 | `WASMS_CONSTRUCTOR_CHROMIUM` | Path of a Chromium to use instead of Playwright's |
@@ -56,7 +89,7 @@ Earlier versions had `targets`, `signIn`, `assets` and `unlistedAssets` at the t
 
 `--model` only takes refusals from a model, never targets. It prints what it took, and stops if it cannot tell what an exclusion means. For a group, it refuses the Interactions that the model knows. Pages nobody has mapped yet need a path under `exclude`.
 
-Another program can pass the engagement on standard input with `up -`. The run folder is then `runs/<name>` in the current folder, and `answer` and `requests` take that folder in place of the file.
+Another program can pass the engagement on standard input with `up -`. The run folder is then `runs/<name>` in the current folder, and `answer`, `approve` and `requests` take that folder in place of the file. An *always allow* rule is then not stored. That program finds it in the log as `rule-always`, and in `alwaysRules` of `GET /state`.
 
 ## Discover what the traffic does not show
 
@@ -87,14 +120,15 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
 | `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, keys (shortened), other hosts, and places that were not worked out |
-| `log.jsonl` | Tool calls, requests, refusals, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
+| `log.jsonl` | Tool calls, requests, refusals, approvals, changes by the operator, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
 
 HAR files contain the test passwords and codes that were sent. Use accounts made for testing.
 
 ## Limits of this version
 
-- A rule that says `ask` refuses. There is no way to approve a request yet, other than changing the rule and restarting.
+- An approval in the browser that comes after the 8 seconds does not repeat the click. The agent has to repeat the step.
+- A person cannot take over a State or lend its session yet, and a browser or Burp extension has no token of its own.
 - `signIn: person` (SSO, passkeys) and computed sign-in are not built.
 - `analyze` reads scripts without running them. It misses addresses that come from configuration or an answer, and lists the places it gave up on. It does not follow what a data-fetching library later passes to a request, so some bodies are missing.
 - Very large front ends take long: about 30 seconds and 2.5 GB of memory for 28 MB of scripts. Reading stops after 60 seconds and says that the results are incomplete. Single scripts over 12 MB are left out.
@@ -108,4 +142,4 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.

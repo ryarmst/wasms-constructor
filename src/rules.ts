@@ -57,6 +57,8 @@ export function pathForms(pathname: string): { all: string[]; permitted: string[
   return { all: [...new Set(all)], permitted: [...new Set(permitted)] };
 }
 
+export const portOf = (url: URL) => Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
+
 const has = (kinds: ReadonlySet<RequestKind>, ...wanted: RequestKind[]) => wanted.some((k) => kinds.has(k));
 
 function matches(rule: RuleConfig, subject: Subject): boolean {
@@ -69,6 +71,7 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
   if (match.kind && !classified.kinds.has(match.kind)) return false;
   if (match.method && match.method.toUpperCase() !== subject.method.toUpperCase()) return false;
   if (match.host && match.host.toLowerCase() !== url.hostname) return false;
+  if (match.port && match.port !== portOf(url)) return false;
   if (match.path && !onPath(new RegExp(match.path, "i"))) return false;
   if (match.operation) {
     const re = new RegExp(match.operation, "i");
@@ -76,13 +79,12 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
     if (!operations.length || !(then === "allow" ? operations.every((o) => re.test(o)) : operations.some((o) => re.test(o)))) return false;
   }
   if (match.bodyField && ![match.bodyField].flat().some((f) => classified.fields.has(normaliseField(f)))) return false;
+  // Allowing writes of a kind does not allow one that also deletes, such as a POST that asks for a DELETE.
+  if (then === "allow" && match.kind === "write" && classified.kinds.has("destructive")) return false;
   // What cannot be read is allowed only by a rule that says so.
   if (then === "allow" && classified.kinds.has("opaque") && match.kind !== "opaque") return false;
   return true;
 }
-
-/** What a refused request is told. Phase C1 has no approvals, so "ask" refuses. */
-export const reason = (d: Decision) => (d.action === "ask" ? `${d.rule} (needs a person's approval)` : d.rule);
 
 /** The first matching rule wins. Without one, the request needs a person. */
 export function decide(rules: readonly RuleConfig[], subject: Subject): Decision {
