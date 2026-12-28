@@ -22,6 +22,7 @@ const Returned = z.strictObject({
         value: z.string(),
         domain: z.string().min(1),
         path: z.string().default("/"),
+        /** In seconds since 1970, as Playwright has it. -1: until the browser closes. */
         expires: z.number().default(-1),
         httpOnly: z.boolean().default(false),
         secure: z.boolean().default(false),

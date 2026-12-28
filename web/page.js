@@ -163,7 +163,7 @@ function render(s) {
     const loan = s.loans.find((l) => l.state === x.name);
     owner.textContent = loan ? show(`a scan${loan.for ? ` (${loan.for})` : ""} until ${new Date(loan.expires).toLocaleTimeString()}${loan.status === "waiting" ? ", signing in" : ""}`) : x.owner;
     const back = e.querySelector(".back");
-    back.hidden = !loan;
+    back.hidden = !loan || loan.status === "returning";
     if (loan) back.dataset.loan = loan.id;
     session.textContent = show(x.signIn ? `${x.session}${x.detail ? ` (${x.detail})` : ""}` : "no sign-in");
     unsaved.textContent = x.unsaved;

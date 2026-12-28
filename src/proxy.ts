@@ -17,6 +17,8 @@ export interface Outcome {
   exchange?: string;
   /** Fetched by the constructor to read it. It counts as a script, which asset hosts may serve. */
   script?: boolean;
+  /** Asks whether a session is good. It passes while the session is lent. */
+  check?: boolean;
 }
 
 const MAX_BODY = 32 * 1024 * 1024;
@@ -93,9 +95,9 @@ export class StateProxy {
   }
 
   /** Registers a direct request, so that its outcome can be told apart from a response of the application. */
-  expect(script = false): { id: string; outcome: () => Outcome } {
+  expect({ script = false, check = false } = {}): { id: string; outcome: () => Outcome } {
     const id = randomUUID();
-    this.calls.set(id, { script });
+    this.calls.set(id, { script, check });
     return {
       id,
       outcome: () => {
@@ -130,7 +132,7 @@ export class StateProxy {
     if (bare(r.destination.hostname) !== bare(url.hostname) || r.destination.port !== port) return refuse("the request names a host other than the one it connected to");
     if (policy.scope.ended) return refuse(`out of scope: the engagement ended at ${policy.scope.config.until}`);
     if (policy.paused) return refuse(PAUSED);
-    if (state.lent) {
+    if (state.lent && !call?.check) {
       await state.pagesGone;
       return refuse(LENT);
     }

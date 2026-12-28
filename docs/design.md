@@ -514,7 +514,7 @@ Where the client provides enough accounts, a State used only for scans is simple
 
 Two limits remain. A session tied to a device or to the browser's TLS connection fails outside the browser, and the check after borrowing shows it. The engine cannot report its current cookies yet ([#18](https://github.com/ryarmst/The-Orchestrator/issues/18)), and until it can, a rotating session costs one new sign-in per loan.
 
-Pausing the run does not reach the engine, since its traffic does not pass through this proxy. The page says so while a session is lent.
+Pausing the run does not reach the engine, since its traffic does not pass through this proxy. A session can be returned with its values during a pause, and is then not checked. Without values it has to wait, because the check is a request. The page says so while a session is lent.
 
 Form sign-in with codes is built, so lending those sessions does not wait for the person's own window. SSO and CAPTCHA do.
 

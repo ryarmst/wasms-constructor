@@ -13,10 +13,10 @@ export interface PersonRequest {
   picture?: string;
   created: number;
   expires: number;
-  status: "open" | "answered" | "refused" | "expired";
+  status: "open" | "answered" | "refused" | "expired" | "cancelled";
 }
 
-type Answer = { ok: true; value: string } | { ok: false; why: "refused" | "expired" };
+type Answer = { ok: true; value: string } | { ok: false; why: "refused" | "expired" | "cancelled" };
 
 /** Things only a person can do. Each blocks one State; the rest goes on. */
 export class PersonRequests {
@@ -58,6 +58,11 @@ export class PersonRequests {
 
   get open() {
     return this.all.filter((r) => r.status === "open");
+  }
+
+  /** Takes back what the constructor asked for a State. */
+  cancel(state: string) {
+    for (const r of this.open) if (r.state === state && r.raisedBy === "constructor") this.finish(r, { ok: false, why: "cancelled" });
   }
 
   close() {

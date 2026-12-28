@@ -181,8 +181,12 @@ export class Constructor {
   async stop() {
     this.people.close();
     this.policy.approvals.release();
-    await this.loans.stop();
+    // Closing the browser ends the sign-ins that a loan may be waiting for.
+    const loans = this.loans.stop();
     await this.chromium?.close();
+    let timer!: NodeJS.Timeout;
+    await Promise.race([loans, new Promise((done) => (timer = setTimeout(done, 5000)))]);
+    clearTimeout(timer);
     await Promise.all([...this.states.values()].map((s) => s.proxy.stop()));
     await this.dialer.close();
     for (const { session } of this.states.values()) session.forget();
@@ -313,9 +317,9 @@ export class Constructor {
   }
 
   /** One plain GET through the State's proxy. */
-  private async fetchDirect(runtime: Runtime, url: string, headers: Record<string, string> = {}, script = false): Promise<Sent> {
+  private async fetchDirect(runtime: Runtime, url: string, headers: Record<string, string> = {}, kind: { script?: boolean; check?: boolean } = {}): Promise<Sent> {
     const { context } = await this.browserOf(runtime);
-    const call = runtime.proxy.expect(script);
+    const call = runtime.proxy.expect(kind);
     try {
       const token = this.policy.isTarget(new URL(url)) ? runtime.session.tokens.get(new URL(url).origin) : undefined;
       const response = await context.request.fetch(url, { headers: { ...(token ? { authorization: token } : {}), ...headers, [CALL_HEADER]: call.id }, maxRedirects: 0, timeout: 20_000 });
@@ -424,7 +428,7 @@ export class Constructor {
       await session.use("analyze", async () => {
         for (const url of next) {
           tried.add(url);
-          const r = await this.fetchDirect(runtime, url, {}, true).catch(() => undefined);
+          const r = await this.fetchDirect(runtime, url, {}, { script: true }).catch(() => undefined);
           if (r && "status" in r && r.status === 200 && isScript(r.headers["content-type"] ?? "")) found++;
         }
       });
@@ -450,7 +454,7 @@ export class Constructor {
       let text = "";
       if (named?.startsWith("data:")) text = Buffer.from(named.slice(named.indexOf(",") + 1), "base64").toString("utf8");
       else if (named && URL.canParse(named, url)) {
-        const r = await runtime.session.use("analyze", () => this.fetchDirect(runtime, new URL(named, url).href, {}, true)).catch(() => undefined);
+        const r = await runtime.session.use("analyze", () => this.fetchDirect(runtime, new URL(named, url).href, {}, { script: true })).catch(() => undefined);
         if (r && "status" in r && r.status === 200) text = r.body.toString("utf8");
       }
       // An empty file says that there is none, so that it is not asked for again.
@@ -500,7 +504,7 @@ export class Constructor {
   }
 
   /** Signs a State in that is taken already. `first` resolves early when a person is needed, `flow` at the end. */
-  private fillInForm(runtime: Runtime, over: () => void) {
+  private fillInForm(runtime: Runtime, over: () => void, cancelled = () => false) {
     const { session } = runtime;
     const { config } = session;
     const byPerson = config.code?.from === "person";
@@ -509,10 +513,15 @@ export class Constructor {
     let raised!: (r: PersonRequest) => void;
     const needsPerson = new Promise<{ done: false; request?: PersonRequest }>((done) => (raised = (request) => done({ done: false, request })));
     let typed: string[] = [];
+    const raise: PersonRequests["raise"] = (request, validFor) => {
+      if (cancelled()) throw new Error("the sign-in was cancelled");
+      return this.people.raise(request, validFor);
+    };
     const flow = this.onChannel(config.code?.channel, async () => {
+      if (cancelled()) throw new Error("the sign-in was cancelled");
       if (byPerson) {
         const { via, channel } = config.code!;
-        const { request, answer } = this.people.raise({ kind: "act", state: session.name, host: new URL(this.origin).host, question: `Ready to receive a code by ${via}${channel ? ` on ${channel}` : ""}? Nothing has been sent yet.`, raisedBy: "constructor" }, READY);
+        const { request, answer } = raise({ kind: "act", state: session.name, host: new URL(this.origin).host, question: `Ready to receive a code by ${via}${channel ? ` on ${channel}` : ""}? Nothing has been sent yet.`, raisedBy: "constructor" }, READY);
         raised(request);
         const ready = await answer;
         if (!ready.ok) throw new Error(`the person request was ${ready.why}`);
@@ -531,7 +540,7 @@ export class Constructor {
         secret,
         typed: (values) => (typed = values),
         code: async (page, attempt) => {
-          const { request, answer } = this.people.raise({ kind: "code", state: session.name, host: new URL(page.url()).host, question: attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", raisedBy: "constructor" }, duration(config.code!.validFor));
+          const { request, answer } = raise({ kind: "code", state: session.name, host: new URL(page.url()).host, question: attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", raisedBy: "constructor" }, duration(config.code!.validFor));
           raised(request);
           const given = await answer;
           return given.ok ? given.value.trim() : undefined;
@@ -599,15 +608,16 @@ export class Constructor {
       save: (name) => this.saveSession(of(name)),
       unsave: (name) => rmSync(this.sessionFile(of(name).session), { force: true }),
       settle: (name) => this.settle(name),
-      signIn: async (name, needsPerson) => {
+      signIn: async (name, needsPerson, cancelled) => {
         const runtime = of(name);
         const limit = this.codeLimit(runtime.session);
         if (limit) return { ok: false, detail: limit };
         runtime.session.pass("sign-in");
-        const running = this.fillInForm(runtime, () => runtime.session.pass("engine"));
+        const running = this.fillInForm(runtime, () => runtime.session.pass("engine"), cancelled);
         void running.needsPerson.then(needsPerson);
         return running.flow;
       },
+      cancelRequests: (name) => this.people.cancel(of(name).session.name),
       check: (name) => this.checkSession(of(name)),
       changed: () => this.changed(),
     };
@@ -617,9 +627,12 @@ export class Constructor {
   private async checkSession(runtime: Runtime): Promise<{ valid: boolean | undefined; why: string }> {
     const { session } = runtime;
     if (!session.config.checkUrl) return { valid: undefined, why: "there is no checkUrl to tell" };
+    if (this.policy.paused) return { valid: undefined, why: "the run is paused" };
     session.how = "session check";
     try {
-      const answer = await this.fetchDirect(runtime, new URL(session.config.checkUrl, this.origin).href);
+      const url = new URL(session.config.checkUrl, this.origin);
+      // Some applications know a session by a header of their own.
+      const answer = await this.fetchDirect(runtime, url.href, Object.fromEntries(session.otherHeaders.get(url.origin) ?? []), { check: true });
       if ("refused" in answer) return { valid: undefined, why: `the check was refused: ${answer.refused}` };
       const valid = answer.status >= 200 && answer.status < 300;
       return { valid, why: valid ? "" : `the check got ${answer.status}` };

@@ -80,6 +80,8 @@ Cookies of target hosts and the `Authorization` header are always lent. Everythi
 
 A loan lasts 15 minutes unless `minutes` says otherwise (at most 240), and never beyond `until` of the scope. When a person has to give a code, the answer has the status `waiting` and no session. Ask again with `GET`.
 
+`expires` of a cookie is in seconds since 1970, or -1 for a cookie that ends with the browser. While the run is paused, a session can be returned with its values, and is then not checked.
+
 Returning without `session` works only if `checkUrl` shows that the old session is still good. Otherwise the State has to sign in again. The same happens when a loan runs out, when a person takes the State back on the page, and when the constructor stops.
 
 The scan's own requests do not pass through this proxy. The rules, the limits and **Pause** do not reach them, so the scan needs a scope check of its own.

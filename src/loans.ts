@@ -51,11 +51,19 @@ export interface Lender {
   /** Removes what was written down, and leaves the browser alone. */
   unsave(state: string): void;
   settle(state: string): Promise<void>;
-  /** Signs in while the loan goes on. `needsPerson` is called when that will take a while. */
-  signIn(state: string, needsPerson: () => void): Promise<{ ok: boolean; detail: string }>;
+  /** Signs in while the loan goes on. `needsPerson` is called when that will take a while. Nobody is asked once it is `cancelled`. */
+  signIn(state: string, needsPerson: () => void, cancelled: () => boolean): Promise<{ ok: boolean; detail: string }>;
+  /** Takes back what a sign-in asks a person for. */
+  cancelRequests(state: string): void;
   /** Whether the session is good. Undefined, with the reason, when that cannot be told. */
   check(state: string): Promise<{ valid: boolean | undefined; why: string }>;
   changed(): void;
+}
+
+interface Accepted {
+  cookies: Cookie[];
+  headers: Array<{ origin: string; name: string; value: string }>;
+  storage: StoredValue[];
 }
 
 interface Entry {
@@ -66,6 +74,9 @@ interface Entry {
   /** From sessionStorage, read when the pages were stopped. */
   tabs?: StoredValue[];
   timer?: NodeJS.Timeout;
+  /** Somebody else has had the present session. */
+  out: boolean;
+  dropped: boolean;
   /** Settles when the running sign-in or return is over. */
   work: Promise<void>;
 }
@@ -73,6 +84,8 @@ interface Entry {
 const ANSWER_WITHIN = 25_000;
 const KEEP = 100;
 
+const cookieName = (c: Cookie) => `cookie ${c.name} of ${c.domain}`;
+const cookieKey = (c: Cookie) => `${c.name} ${c.domain.toLowerCase()} ${c.path}`;
 const covers = (domain: string, host: string) => (domain.startsWith(".") ? host === domain.slice(1) || host.endsWith(domain) : host === domain);
 
 export class Loans {
@@ -102,7 +115,7 @@ export class Loans {
     // From here on the agent's calls for this State are refused. One that is running ends first.
     const free = session.take("engine");
     const loan: Loan = { id: randomBytes(8).toString("hex"), state: name, ...(purpose ? { for: purpose } : {}), status: "waiting", detail: "", since: Date.now(), expires: 0, renewals: 0 };
-    const entry: Entry = { loan, session, minutes, work: Promise.resolve() };
+    const entry: Entry = { loan, session, minutes, out: false, dropped: false, work: Promise.resolve() };
     this.entries.set(loan.id, entry);
     for (const [id, old] of this.entries) if (this.entries.size > KEEP && old.loan.status === "ended") this.entries.delete(id);
     this.prolong(entry, minutes);
@@ -113,9 +126,11 @@ export class Loans {
       if (good) {
         // A page that sends at the same moment could use up a session that changes with every answer.
         await this.stopPages(entry);
-        session.lent = false;
         const { valid } = await this.host.check(name);
-        if (valid) session.checkedAt = Date.now();
+        if (valid) {
+          session.checkedAt = Date.now();
+          session.detail = "";
+        }
         good = valid !== false;
       }
       if (!good) await this.signIn(entry, needsPerson);
@@ -156,35 +171,38 @@ export class Loans {
     const { loan, session } = entry;
     if (loan.status === "ended" || loan.status === "returning") throw new ConfigError(`the loan is ${loan.status}`);
     if (drop || loan.status === "waiting") {
+      entry.dropped = drop;
       await this.end(entry, drop ? "taken back" : "returned before it was lent");
-      return { valid: session.session === "signed in", ignored: [] };
+      return { valid: session.owner === "agent" && session.session === "signed in", ignored: [] };
     }
-    this.host.find(loan.state);
+    const { accepted, ignored } = this.select(session, given);
+    const nothing = !accepted.cookies.length && !accepted.headers.length && !accepted.storage.length;
+    // The check is a request. Without it, only values can show that the session goes on.
+    if (this.host.policy.paused && nothing) throw new ConfigError("the run is paused, so the session cannot be checked. Return it with its values, or after the run is resumed.");
     loan.status = "returning";
     clearTimeout(entry.timer);
-    let ignored: string[] = [];
+    this.host.changed();
     let valid = false;
-    let detail = "";
-    const work = (async () => {
-      let taken = 0;
-      if (given) ({ taken, ignored } = await this.put(entry, given));
-      session.lent = false;
-      const result = await this.host.check(loan.state);
-      // Without a check, values that came back are believed, and a session that may have moved on is not.
-      valid = result.valid ?? taken > 0;
-      if (result.valid) session.checkedAt = Date.now();
-      detail = valid ? (result.valid ? "" : "returned by a scan, not checked") : `not good any more after a scan${result.why ? `: ${result.why}` : ""}`;
-      if (valid) await this.host.save(loan.state);
-    })().catch(() => {
-      valid = false;
-      detail = "the values from the scan could not be used";
-    });
-    entry.work = work;
-    await work;
-    if (!valid) await this.forget(entry, detail);
-    else session.detail = detail;
-    this.host.recorder.log("loan-returned", { id, state: loan.state, valid, detail, ignored });
-    this.close(entry, valid ? "returned" : detail);
+    entry.work = (async () => {
+      let detail = "";
+      try {
+        const taken = await this.put(entry, accepted, ignored);
+        const result = await this.host.check(loan.state);
+        // Without a check, values that came back are believed, and a session that may have moved on is not.
+        valid = result.valid ?? taken > 0;
+        if (result.valid) session.checkedAt = Date.now();
+        detail = valid ? (result.valid ? "" : "returned by a scan, not checked") : `not good any more after a scan${result.why ? `: ${result.why}` : ""}`;
+        if (valid) await this.host.save(loan.state);
+      } catch {
+        valid = false;
+        detail = "the values from the scan could not be used";
+      }
+      if (valid) session.detail = detail;
+      else await this.forget(entry, detail);
+      this.host.recorder.log("loan-returned", { id, state: loan.state, valid, detail, ignored });
+      this.close(entry, valid ? "returned" : detail);
+    })();
+    await entry.work;
     return { valid, ignored };
   }
 
@@ -196,7 +214,11 @@ export class Loans {
 
   /** The run stops: whatever is lent has to be signed in again. */
   async stop() {
-    await Promise.all([...this.entries.values()].filter((e) => e.loan.status !== "ended").map((e) => this.end(e, "the run stopped")));
+    for (const e of this.entries.values()) {
+      e.dropped ||= e.loan.status === "waiting";
+      void this.end(e, "the run stopped");
+    }
+    await Promise.all([...this.entries.values()].map((e) => e.work));
   }
 
   // ----
@@ -216,7 +238,7 @@ export class Loans {
     entry.minutes = minutes;
     entry.loan.expires = Math.min(Date.now() + minutes * 60_000, until ? Date.parse(until) : Infinity);
     clearTimeout(entry.timer);
-    entry.timer = setTimeout(() => void this.end(entry, "it ran out"), entry.loan.expires - Date.now()).unref();
+    entry.timer = setTimeout(() => void this.end(entry, "it ran out"), Math.max(0, entry.loan.expires - Date.now())).unref();
     this.host.changed();
   }
 
@@ -233,6 +255,7 @@ export class Loans {
       // It may have run out in the meantime.
       if (loan.status !== "waiting") return;
       loan.status = "lent";
+      entry.out = true;
       // Waiting for a person does not use up the time.
       this.prolong(entry, entry.minutes);
       this.host.recorder.log("loan-lent", { id: loan.id, state: loan.state, cookies: entry.lent.cookies.map((c) => c.name), headers: Object.keys(entry.lent.headers), storage: entry.lent.storage.map((s) => s.name), leftOut: entry.lent.leftOut });
@@ -257,8 +280,9 @@ export class Loans {
     delete entry.tabs;
     // An old session in the browser could hide the login form.
     await this.host.discard(entry.loan.state);
+    entry.out = false;
     if (entry.loan.status !== "waiting") return;
-    const { ok, detail } = await this.host.signIn(entry.loan.state, needsPerson);
+    const { ok, detail } = await this.host.signIn(entry.loan.state, needsPerson, () => entry.dropped);
     if (!ok) throw new ConfigError(detail);
   }
 
@@ -334,62 +358,70 @@ export class Loans {
     return !signIn.some((h) => covers(domain.toLowerCase(), h) && !targets.some((t) => new URL(t.origin).hostname === h));
   }
 
-  /** Puts the scan's current values into the browser: those of target hosts, and only the kinds that are lent. */
-  private async put({ loan, session }: Entry, given: LentSession): Promise<{ taken: number; ignored: string[] }> {
+  /** Of what a scan returns: the values for targets, and only the kinds that are lent. */
+  private select(session: StateSession, given: LentSession | undefined): { accepted: Accepted; ignored: string[] } {
     const { lend } = session.config;
     const { origins } = this;
+    const ignored: string[] = [];
+    const only = <T>(values: T[], ok: (v: T) => boolean, name: (v: T) => string) =>
+      values.filter((v) => {
+        const good = ok(v);
+        if (!good) ignored.push(name(v));
+        return good;
+      });
+    const headers = Object.entries(given?.headers ?? {}).flatMap(([origin, own]) => Object.entries(own).map(([name, value]) => ({ origin, name: name.toLowerCase(), value })));
+    return {
+      accepted: {
+        cookies: only(given?.cookies ?? [], (c) => this.reachesTarget(c.domain) && this.mayLend(session, c), cookieName),
+        headers: only(headers, (h) => origins.includes(h.origin) && (h.name === "authorization" || lend.headers.includes(h.name)), (h) => `header ${h.name} of ${h.origin}`),
+        storage: only(given?.storage ?? [], (v) => origins.includes(v.origin) && lend[v.area === "local" ? "localStorage" : "sessionStorage"].includes(v.name), (v) => `${v.area} storage ${v.name} of ${v.origin}`),
+      },
+      ignored,
+    };
+  }
+
+  /** Puts a scan's values into the browser. Returns how many it took, and adds those it could not to `ignored`. */
+  private async put({ loan, session }: Entry, { cookies, headers, storage }: Accepted, ignored: string[]): Promise<number> {
     const browser = await this.host.browser(loan.state);
     const { context } = browser;
-    const ignored: string[] = [];
-    let taken = 0;
-
-    // What the scan does not have any more was deleted by the application.
-    if (given.cookies.length) for (const c of await context.cookies()) if (this.reachesTarget(c.domain) && this.mayLend(session, c)) await context.clearCookies({ name: c.name, domain: c.domain, path: c.path });
-    for (const cookie of given.cookies) {
-      const ok = this.reachesTarget(cookie.domain) && this.mayLend(session, cookie) && (await context.addCookies([cookie]).then(() => true, () => false));
-      if (ok) taken++;
-      else ignored.push(`cookie ${cookie.name} of ${cookie.domain}`);
+    const before = (await context.cookies()).filter((c) => this.reachesTarget(c.domain) && this.mayLend(session, c));
+    const taken = new Set<string>();
+    for (const cookie of cookies) {
+      if (await context.addCookies([cookie]).then(() => true, () => false)) taken.add(cookieKey(cookie));
+      else ignored.push(cookieName(cookie));
     }
-    for (const [origin, values] of Object.entries(given.headers))
-      for (const [header, value] of Object.entries(values)) {
-        const name = header.toLowerCase();
-        const own = session.otherHeaders.get(origin);
-        if (!origins.includes(origin) || !(name === "authorization" || lend.headers.includes(name))) ignored.push(`header ${name} of ${origin}`);
-        else {
-          taken++;
-          if (name === "authorization") session.tokens.set(origin, value);
-          else if (own) own.set(name, value);
-          else session.otherHeaders.set(origin, new Map([[name, value]]));
-        }
-      }
-    const storage = given.storage.filter((v) => {
-      const ok = origins.includes(v.origin) && lend[v.area === "local" ? "localStorage" : "sessionStorage"].includes(v.name);
-      if (!ok) ignored.push(`${v.area} storage ${v.name} of ${v.origin}`);
-      return ok;
-    });
-    taken += storage.length;
+    // What the scan does not have any more was deleted by the application. That shows only if it returned cookies at all.
+    if (taken.size) for (const c of before) if (!taken.has(cookieKey(c))) await context.clearCookies({ name: c.name, domain: c.domain, path: c.path });
+    for (const { origin, name, value } of headers) {
+      if (name === "authorization") session.tokens.set(origin, value);
+      else session.otherHeaders.set(origin, (session.otherHeaders.get(origin) ?? new Map<string, string>()).set(name, value));
+    }
     await browser.putStorage(storage);
-    return { taken, ignored };
+    return taken.size + headers.length + storage.length;
   }
 
   /** Ends a loan without a return. The scan may go on with the session, so the State does not. */
   private async end(entry: Entry, why: string) {
     const { loan, session } = entry;
     if (loan.status === "ended" || loan.status === "returning") return entry.work;
-    const wasWaiting = loan.status === "waiting";
     loan.status = "ended";
     loan.detail = why;
     clearTimeout(entry.timer);
     this.host.recorder.log("loan-ended", { id: loan.id, state: loan.state, why });
     this.host.changed();
-    // A sign-in that is running goes on. Its session was never lent, so the agent can have it.
-    const over = entry.work.then(async () => {
-      if (!wasWaiting || session.lent) await this.forget(entry, `the session was lent, and ${why}`);
+    if (entry.dropped) this.host.cancelRequests(loan.state);
+    const signingIn = session.owner === "sign-in";
+    entry.work = entry.work.then(async () => {
+      if (entry.out) await this.forget(entry, `the session was lent, and ${why}`);
+      // Nobody else has had this session, so the agent can have it.
+      else if (session.session === "signed in") await this.host.save(loan.state).catch(() => {});
       this.close(entry, why);
     });
-    entry.work = over;
-    // A person may still be asked for a code. Nobody has to wait for that here.
-    if (!wasWaiting) await over;
+    // A sign-in goes on for the agent, and may still wait for a person. Nobody has to wait for that here.
+    if (signingIn && !entry.dropped) return;
+    let timer!: NodeJS.Timeout;
+    await Promise.race([entry.work, new Promise<void>((done) => (timer = setTimeout(done, ANSWER_WITHIN)))]);
+    clearTimeout(timer);
   }
 
   private async forget({ loan, session }: Entry, detail: string) {

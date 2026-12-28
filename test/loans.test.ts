@@ -12,7 +12,7 @@ import { config, memory, started, until } from "./app.js";
 /** An application that replaces its session cookie with every answer, and accepts each value once. */
 async function rotating() {
   const sessions = new Map<string, string>();
-  const app = { origin: "", port: 0, logins: 0, code: "", api: [] as Array<{ path: string; ok: boolean; agent: string; csrf: string }>, expire: () => sessions.clear(), close: async () => {}, extra: [] as string[], needsCode: false, busyPage: false };
+  const app = { origin: "", port: 0, logins: 0, code: "", api: [] as Array<{ path: string; ok: boolean; agent: string; csrf: string }>, expire: () => sessions.clear(), close: async () => {}, extra: [] as string[], needsCode: false, busyPage: false, worker: 0 };
   const fresh = (user: string) => {
     const id = `${user}-${Math.random().toString(36).slice(2)}`;
     sessions.set(id, user);
@@ -32,6 +32,9 @@ async function rotating() {
       }
       if (url === "/code") return new URLSearchParams(body).get("code") === app.code ? send(302, "", { location: "/", "set-cookie": fresh("alice") }) : send(400, "wrong");
       if (url === "/login") return send(200, '<form method="post" action="/login"><input name="username"><input name="password" type="password"><button>Go</button></form>');
+      if (url === "/sw.js") return send(200, "onactivate = (e) => e.waitUntil(clients.claim()); onmessage = (e) => e.waitUntil((async () => { for (let i = 0; i < 400; i++) { await fetch('/worker').catch(() => {}); await new Promise((r) => setTimeout(r, 5)); } })());", { "content-type": "text/javascript" });
+      if (url === "/worker") return app.worker++, send(200, "ok");
+      if (url === "/by-header") return headers["x-csrf"] === "csrf-one" ? send(200, "{}") : send(401, "{}");
       const user = sessions.get(sid);
       sessions.delete(sid);
       if (url.startsWith("/api/")) {
@@ -263,6 +266,116 @@ describe("a loan", () => {
       await run.stop();
     }
     await open();
+  }, 40_000);
+
+  it("takes values back while the run is paused, and keeps the loan when there are none", async () => {
+    await open();
+    const { loan, session } = await api("/loans", { state: "Alice" });
+    const engine = new Engine(app.origin, session!);
+    await engine.request("/api/x");
+    await api("/run", { action: "pause" });
+    for (const given of [undefined, { cookies: [{ name: "x", value: "1", domain: "other.example" }] }]) expect(await api("/loans/return", { id: loan.id, session: given })).toMatchObject({ status: 409, error: expect.stringContaining("the run is paused") });
+    expect(c.loans.open).toMatchObject([{ id: loan.id, status: "lent" }]);
+    const before = app.api.length;
+    expect(await api("/loans/return", { id: loan.id, session: engine.values })).toMatchObject({ status: 200, valid: true });
+    expect(app.api.length).toBe(before);
+    expect(alice()).toMatchObject({ owner: "agent", session: "signed in", detail: "returned by a scan, not checked" });
+    await api("/run", { action: "resume" });
+    expect(await me()).toMatchObject({ status: 200 });
+    expect(app.logins).toBe(1);
+  }, 20_000);
+
+  it("checks a session with the headers that belong to it", async () => {
+    await open("checkUrl: /by-header, lend: { headers: [X-CSRF] }");
+    await c.signIn("Alice");
+    await until(() => alice().otherHeaders.size > 0);
+    alice().detail = "restored from the last run, not checked";
+    const { loan, session } = await api("/loans", { state: "Alice" });
+    expect(session!.checkedAt).toBeGreaterThan(0);
+    expect(alice().detail).toBe("");
+    expect(await api("/loans/return", { id: loan.id, session: { cookies: session!.cookies, headers: session!.headers } })).toMatchObject({ valid: true });
+    expect(app.logins).toBe(1);
+  }, 20_000);
+
+  it("keeps its cookies when none of the returned ones can be used", async () => {
+    await open();
+    const { loan } = await api("/loans", { state: "Alice" });
+    expect(await api("/loans/return", { id: loan.id, session: { cookies: [{ name: "x", value: "1", domain: "other.example" }] } })).toMatchObject({ valid: true, ignored: ["cookie x of other.example"] });
+    expect(await me()).toMatchObject({ status: 200 });
+    expect(app.logins).toBe(1);
+  }, 20_000);
+
+  it("drops a cookie that the scan does not have any more", async () => {
+    app.extra = ["old=o; Path=/"];
+    await open();
+    const { loan, session } = await api("/loans", { state: "Alice" });
+    app.extra = [];
+    expect(await api("/loans/return", { id: loan.id, session: { cookies: session!.cookies.filter((x) => x.name === "sid") } })).toMatchObject({ valid: true });
+    const { cookies } = JSON.parse(readFileSync(join(c.folder, "sessions", "alice.json"), "utf8")) as { cookies: Array<{ name: string }> };
+    expect(cookies.map((x) => x.name)).toEqual(["sid"]);
+  }, 20_000);
+
+  it("lets nothing of a worker out from the start of a loan to its end", async () => {
+    await open(undefined, undefined, "limits: { perMinute: 5000 }");
+    await c.signIn("Alice");
+    await c.inPage("Alice", "test", (p) => p.evaluate(async () => { await navigator.serviceWorker.register("/sw.js"); (await navigator.serviceWorker.ready).active!.postMessage("go"); }));
+    expect(app.worker).toBeGreaterThan(0);
+    // The worker is alive, and refused, all the time.
+    const refused = () => c.policy.refusals.filter((r) => r.url.endsWith("/worker")).length;
+    const { loan, session } = await api("/loans", { state: "Alice" });
+    const [seen, before] = [app.worker, refused()];
+    const session2 = { cookies: session!.cookies };
+    const real = c.people.changed.bind(c.people);
+    let atEnd = -1;
+    c.people.changed = () => { if (alice().owner === "agent" && atEnd < 0) atEnd = app.worker; real(); };
+    expect(await api("/loans/return", { id: loan.id, session: session2 })).toMatchObject({ valid: true });
+    expect(refused()).toBeGreaterThan(before);
+    expect(atEnd).toBe(seen);
+  }, 30_000);
+
+  it("is over when taking it back is answered", async () => {
+    await open();
+    await c.signIn("Alice");
+    const borrowing = api("/loans", { state: "Alice" });
+    await until(() => alice().lent);
+    // It was not lent yet, so the agent keeps the session.
+    expect(await api("/loans/return", { id: c.loans.open[0]!.id, drop: true })).toMatchObject({ status: 200, valid: true });
+    expect(alice()).toMatchObject({ owner: "agent", session: "signed in", lent: false });
+    expect(await borrowing).toMatchObject({ status: 409, error: "taken back" });
+    expect(saved()).toBe(true);
+    expect(await api("/loans", { state: "Alice" })).toMatchObject({ status: 200, loan: { status: "lent" } });
+    expect(app.logins).toBe(1);
+  }, 20_000);
+
+  it("asks nobody any more once a person took the State back", async () => {
+    app.needsCode = true;
+    await open("code: { from: person, via: sms }, checkUrl: /api/me");
+    const { loan } = await api("/loans", { state: "Alice" });
+    expect(c.people.open).toHaveLength(1);
+    expect(await api("/loans/return", { id: loan.id, drop: true })).toMatchObject({ status: 200, valid: false });
+    expect(c.people.open).toEqual([]);
+    expect(alice()).toMatchObject({ owner: "agent", session: "failed", detail: "the person request was cancelled" });
+    // The same while the form is being filled in: the code is not asked for.
+    const second = await api("/loans", { state: "Alice" });
+    c.people.answer(c.people.open[0]!.id, "");
+    expect(await api("/loans/return", { id: second.loan.id, drop: true })).toMatchObject({ status: 200, valid: false });
+    expect(c.people.open).toEqual([]);
+    expect(alice()).toMatchObject({ owner: "agent", detail: "the sign-in was cancelled" });
+  }, 40_000);
+
+  it("ends with the run, at every stage", async () => {
+    await open();
+    for (const wait of [0, 20, 150, 400, 700]) {
+      const run = await started(config({ ...app, hits: [], messages: [] }, "", "states: [{ name: Alice, signIn: form, secret: alice, checkUrl: /api/me }]"), memory(SECRETS));
+      const borrowing = run.loans.borrow({ state: "Alice", minutes: 5 }).catch((e: Error) => e.message);
+      await new Promise((r) => setTimeout(r, wait));
+      const start = Date.now();
+      await run.stop();
+      expect(Date.now() - start).toBeLessThan(3000);
+      expect(run.sessions[0]!.owner).toBe("agent");
+      expect(await borrowing).toBe("the run stopped");
+      expect(readFileSync(join(run.folder, "log.jsonl"), "utf8").trim().split("\n").at(-1)).toContain('"type":"stop"');
+    }
   }, 40_000);
 
   it("runs out, and the State signs in anew instead of sharing the session", async () => {
