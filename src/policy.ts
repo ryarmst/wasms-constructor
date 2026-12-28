@@ -82,6 +82,8 @@ export class Policy {
   reach(host: string, port: number): Reach {
     host = bare(host).toLowerCase();
     if (this.targets.some((t) => t.host === host && t.port === port)) return "target";
+    // A local sign-in host has to have a local address, as a target does.
+    if (this.config.scope.localSignIn.includes(host)) return "target";
     return this.config.scope.signIn.includes(host) || this.isAssetHost(host) ? "external" : "refuse";
   }
 
@@ -112,15 +114,17 @@ export class Policy {
 
   /**
    * Whether a request may go out: by the scope, the rules, a sign-in's excuse, and a person, in that order.
+   * Whoever acts in the State's window is that person.
    * `undo` gives back an approval for one request that was not sent after all.
    */
-  async permit(asked: Omit<Asked, "rule">, mayHold: boolean, excused: () => Promise<boolean> = async () => false): Promise<Outcome> {
+  async permit(asked: Omit<Asked, "rule">, mayHold: boolean, byPerson: boolean, excused: () => Promise<boolean> = async () => false): Promise<Outcome> {
     const { method, url, classified } = asked;
     const { action, rule, layer } = this.decide(method, url, classified);
     if (action === "allow") return { allowed: true, rule, undo: () => {} };
     // A sign-in is excused from the rules, and never from the scope.
     if (layer === "rules" && (await excused())) return { allowed: true, rule: "part of the sign-in", undo: () => {} };
     if (action === "refuse") return { allowed: false, rule };
+    if (byPerson) return { allowed: true, rule: `${rule}, sent by a person`, undo: () => {} };
     const outcome = await this.approvals.ask({ ...asked, rule }, mayHold);
     // The scope may have become narrower while a person was deciding.
     const outside = this.scope.check({ url, classified });

@@ -55,9 +55,36 @@ node dist/cli.js answer engagement.yaml <id>
 
 `approve` allows once, unless it gets `--for-run`, `--always` or `--refuse`.
 
+## Sign in yourself, or take a State over
+
+For SSO, a push message or a CAPTCHA, a person signs in. The machine that runs the constructor needs a display for this.
+
+```yaml
+scope:
+  targets: [{ origin: "https://shop.example" }]
+  signIn: [login.idp.example, cdn.idp.example] # every host the sign-in needs
+  # localSignIn: [idp.test] # for a provider on this machine or in a private network
+states:
+  - { name: Sam, signIn: person, loginUrl: /, checkUrl: /api/me }
+```
+
+When the agent or you ask for a sign-in, a browser window opens on that display at `loginUrl`. Sign in there and press **I am signed in** on the web page, or use `answer` in the terminal. You have 20 minutes. If `checkUrl` says that you are not signed in, you are asked again. The agent goes on in the same window, so leave it open.
+
+If the window seems stuck, look at the request on the web page. It lists the hosts that were blocked. A CAPTCHA, for example, needs the hosts of its provider under `signIn`. These hosts are open only while the State signs in, and their traffic is not recorded. A password typed into a page of a target host is recorded, as with form sign-in.
+
+**Take over** opens the page of any State in a window for you. The agent works with other States until you press **Hand back**, and is then told which requests you sent. The same window helps when the agent asks you to do something on a page.
+
+| In your window | |
+| --- | --- |
+| Scope, exclusions and limits | Hold as for the agent |
+| Rules that say `ask` | Count as approved, and are logged as sent by a person |
+| Rules that say `refuse` | Still refuse |
+
+When a State first moves into a window, its page is loaded again at the same address. What the page kept only in memory or in IndexedDB is lost.
+
 ## Lend a session to a scan
 
-A scan engine that cannot sign in by itself can borrow the session of a State with form sign-in. One party uses a session at a time: while it is lent, the State's pages are stopped, its proxy lets nothing out, and the agent is told to work with another State.
+A scan engine that cannot sign in by itself can borrow the session of a State that signs in with a form or by a person. One party uses a session at a time: while it is lent, the State's pages are stopped, its proxy lets nothing out, and the agent is told to work with another State.
 
 ```yaml
 states:
@@ -78,7 +105,7 @@ Cookies of target hosts and the `Authorization` header are always lent. Everythi
 | `POST /loans/return` `{id, session}` | Gives the State back, with the scan's current values in the form they were lent in |
 | `GET /loans/<id>` | The loan, with the session while its status is `lent` |
 
-A loan lasts 15 minutes unless `minutes` says otherwise (at most 240), and never beyond `until` of the scope. When a person has to give a code, the answer has the status `waiting` and no session. Ask again with `GET`.
+A loan lasts 15 minutes unless `minutes` says otherwise (at most 240), and never beyond `until` of the scope. When a person has to give a code or sign in, the answer has the status `waiting` and no session. Ask again with `GET`.
 
 `expires` of a cookie is in seconds since 1970, or -1 for a cookie that ends with the browser. While the run is paused, a session can be returned with its values, and is then not checked.
 
@@ -110,7 +137,7 @@ scope:
   exclude:
     - { path: "^/api/payments/", reason: The payment provider did not agree }
     - { path: "^/graphql$", operation: "^refund", reason: Refunds go to the bank }
-  signIn: [login.idp.example]
+  signIn: [login.idp.example] # public addresses only; others go under localSignIn
   assets: [cdn.example]
   unlistedAssets: refuse # or ask, allow
   until: 2027-01-15T18:00:00Z
@@ -159,8 +186,8 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 ## Limits of this version
 
 - An approval in the browser that comes after the 8 seconds does not repeat the click. The agent has to repeat the step.
-- A person cannot take over a State yet, and a browser or Burp extension has no token of its own.
-- `signIn: person` (SSO, passkeys) and computed sign-in are not built.
+- A browser or Burp extension has no token of its own yet.
+- A person cannot sign in with a passkey or from another machine. Computed sign-in is not built.
 - `analyze` reads scripts without running them. It misses addresses that come from configuration or an answer, and lists the places it gave up on. It does not follow what a data-fetching library later passes to a request, so some bodies are missing.
 - Very large front ends take long: about 30 seconds and 2.5 GB of memory for 28 MB of scripts. Reading stops after 60 seconds and says that the results are incomplete. Single scripts over 12 MB are left out.
 - A harness with a shell can go around the proxy and read the run folder. The rules hold for what this tool sends, not for what the harness sends.
@@ -174,3 +201,5 @@ npm run typecheck && npm test
 ```
 
 `test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+
+Without a display, `test/window.test.ts` opens its windows hidden. To test it with real ones there, run it through `xvfb-run`.

@@ -56,7 +56,7 @@ export class WebSocketRelay {
     if (!policy.isTarget(url)) return refuse(`${url.host} is not in scope`, false);
     const facts = classify({ method: "GET", url, headers: request.headers, body: Buffer.alloc(0) });
     if (policy.paused || state.lent) return refuse(policy.paused ? PAUSED : LENT, true);
-    const decision = await policy.permit({ state: state.name, method: "GET", url, headers: request.headers, body: Buffer.alloc(0), classified: facts, how: state.how }, !state.readOnly);
+    const decision = await policy.permit({ state: state.name, method: "GET", url, headers: request.headers, body: Buffer.alloc(0), classified: facts, how: state.how }, !state.readOnly, state.window);
     if (!decision.allowed) return refuse(decision.rule, true);
     const credential = state.config.signIn === "static" ? await state.staticHeader().catch((err: Error) => err) : undefined;
     const limit = credential instanceof Error ? credential.message : await policy.spend(facts);
@@ -101,7 +101,7 @@ export class WebSocketRelay {
         const data = raw as Buffer;
         turn = turn.then(async () => {
           const message = classifyMessage(data, isBinary);
-          const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: "the State is read-only during a crawl" } : policy.paused || state.lent ? { allowed: false as const, rule: policy.paused ? PAUSED : LENT } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly);
+          const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: "the State is read-only during a crawl" } : policy.paused || state.lent ? { allowed: false as const, rule: policy.paused ? PAUSED : LENT } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly, state.window);
           const why = d.allowed ? await policy.spend(message) : d.rule;
           if (why && d.allowed) d.undo();
           if (why) return policy.refuse({ id: randomUUID(), state: state.name, method: "MESSAGE", url: url.href, rule: why }, "target");

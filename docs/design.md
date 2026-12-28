@@ -168,13 +168,15 @@ Built so far, all with the operator token:
 | `POST /hosts` | Allows or refuses an asset host that pages asked for |
 | `POST /rules`, `POST /scope` | Replaces the rules, or narrows the scope, for this run. New rules come with the `rulesVersion` they were made from, so a change made meanwhile is not lost. |
 | `POST /sign-in` | Signs a State in |
+| `POST /take-over`, `/hand-back` | Gives a State to a person in a window, and back to the agent |
+| `POST /window` | Brings that window to the front, or opens one for something the agent asked the person to do |
 | `POST /loans`, `/loans/renew`, `/loans/extend`, `/loans/return` | [Lends a session](#lending-a-session) and takes it back |
 | `GET /loans/<id>` | A loan, and the session while it is lent |
 | `POST /run` | `pause`, `resume`, `stop` |
 
 Each `POST` answers with the state after it, or with status 409 and the reason.
 
-Taking over and handing back come with step 5. Importing a session belongs to no step yet. Leads, files and the helper token come with the first extension (C4).
+Importing a session belongs to no step yet. Leads, files and the helper token come with the first extension (C4).
 
 There are three tokens:
 
@@ -233,7 +235,8 @@ scope:
   exclude:
     - { path: "^/api/payments/", reason: "The payment provider did not agree" }
     - { path: "^/graphql$", operation: "^refund", reason: "Refunds go to the bank" }
-  signIn: [login.idp.example]
+  signIn: [login.idp.example]     # public addresses only
+  localSignIn: [idp.internal]     # sign-in hosts on this machine or in a private network
   assets: [cdn.example]
   unlistedAssets: refuse     # ask: a person may add asset hosts during the run
   until: 2027-01-15T18:00:00Z
@@ -344,7 +347,7 @@ states:
 
 **During a crawl** the State is read-only. The one exception is its token refresh request, because refusing that would end the session.
 
-Cloud metadata addresses are always refused, including their IPv6-mapped forms. Private addresses are refused unless they are listed as targets. Event streams and large downloads pass through without being buffered, and only their beginning is kept.
+Cloud metadata addresses are always refused, including their IPv6-mapped forms. Private addresses are refused unless they are listed as targets or under `localSignIn`, and those hosts are refused at any other address. Event streams and large downloads pass through without being buffered, and only their beginning is kept.
 
 ### Approvals
 
@@ -366,7 +369,7 @@ Some steps need a person: a code sent by SMS, a push notification, a CAPTCHA, an
 | --- | --- | --- |
 | `code` | SMS, email or voice code | A value |
 | `act` | Approve a push, solve a CAPTCHA, touch a security key | "Done", after doing it |
-| `sign-in` | SSO | A signed-in browser context |
+| `sign-in` | SSO | "Done", after signing in in the State's window |
 | `decide` | An approval, a host to add | A choice |
 
 Each request names the State, the host, the reason, when it expires, and who raised it (the constructor or the agent).
@@ -404,6 +407,7 @@ Two parties using one session interfere with each other: one signs out, uses up 
 - During a sign-in, all agent calls for that State are refused. Otherwise a misled agent could send requests while the rules for that State are relaxed.
 - While a session is [lent](#lending-a-session), the agent's calls for that State return `busy`.
 - When the person hands the State back, the constructor checks the session and tells the agent which requests the person made, since data may have changed.
+- When the agent asks for something that has to be done on a page, such as a CAPTCHA, the person can open that page in the window. Their answer hands the State back.
 
 People should test with accounts of their own. Some applications allow one session per account, and an account's data changes under both testers. If an account is shared, the person takes the State over first.
 
@@ -415,7 +419,7 @@ People should test with accounts of their own. Some applications allow one sessi
 | Their own browser, through Burp | Their own | The person picks exchanges and suggests what they show | None. The person is responsible for their own requests. |
 | Any tool, imported afterwards | Their own | HAR or Burp export | None |
 
-The State's own window needs no extension and comes first.
+The State's own window needs no extension and comes first. A State moves into it the first time a person needs it, and stays there. Its cookies, `localStorage` and `sessionStorage` move along, and the page is loaded again at its address, unless a rule would hold that request back. A rule that says `refuse` still refuses there.
 
 **Suggestions from Burp.** Burp traffic does not map to a model by itself, because the meaning of a request needs context. The person therefore selects one or more exchanges, says what they show (an Interface, an Interaction, an Observation, the steps of a Workflow, "not sure"), and adds what the traffic cannot show: which State sent it, what the response means, and whether the request was modified. The suggestion waits in a queue in the WASMS store. A language model or a person processes it into model changes. The queue is part of [WASMS M8](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/notes/plan-0.6.md) and works without the constructor.
 
@@ -464,7 +468,16 @@ Until M8 exists, a person can save selected items from Burp and hand the file to
 
 During a sign-in, the rules are relaxed only for the requests of the sign-in itself on target hosts, so the password rule does not block the login.
 
-*Person* sign-in needs a browser the person can see. On a machine with a display that is an ordinary window. On a server without one, the web page can show the context's screen and pass on clicks and typing. That does not support passkeys or security keys.
+*Person* sign-in needs a browser the person can see. On a machine with a display that is an ordinary window, which is what is built. It works like this:
+
+1. The agent or the person asks for the sign-in. If `checkUrl` says that the session is still good, the agent gets it without a question.
+2. A window opens without the old session, at `loginUrl`. The sign-in hosts are open for this State, and the agent's calls for it return `busy`.
+3. The person signs in and says so. The constructor asks `checkUrl`. If that fails, or there is none and the window still shows a sign-in host, the person is asked again.
+4. The agent goes on in the same window. Moving the session to another browser could end it, since some applications tie it to one.
+
+The request lists the hosts that were blocked during the sign-in, because a login page that misses one often shows nothing about it. They can only be added in the engagement scope.
+
+On a server without one, the web page can show the context's screen and pass on clicks and typing. That does not support passkeys or security keys.
 
 Some applications send a token as a header and keep it in storage or only in memory. The proxy has seen that header on the page's own requests, so it adds the latest value to direct requests of the same State. Only values sent by the browser are used, and only for the origin they were sent to. A token the agent typed into `send_request` is never picked up.
 
@@ -516,7 +529,7 @@ Two limits remain. A session tied to a device or to the browser's TLS connection
 
 Pausing the run does not reach the engine, since its traffic does not pass through this proxy. A session can be returned with its values during a pause, and is then not checked. Without values it has to wait, because the check is a request. The page says so while a session is lent.
 
-Form sign-in with codes is built, so lending those sessions does not wait for the person's own window. SSO and CAPTCHA do.
+A session that a person signed in is lent in the same way. Borrowing or renewing it raises a person request, and the loan has the status `waiting` until the person has signed in.
 
 ### What the agent can see
 
@@ -664,7 +677,7 @@ Steps 1 and 2 come first because the later ones build on the configuration. The 
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-**C3 on 2026-12-28:** steps 1 to 4 are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts` and `test/loans.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. Steps 5 and 6 are not started, and neither is the provider that the Orchestrator will use.
+**C3 on 2026-12-28:** steps 1 to 5 are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts`, `test/loans.test.ts` and `test/window.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. The person's window was tested with a small stand-in for an identity provider, on a virtual display, and not with a real one. Step 6 is not started, and neither is the provider that the Orchestrator will use.
 
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 
@@ -696,7 +709,7 @@ The count of plain requests comes from a text search, so it leaves out what only
 
 ## Decisions needed
 
-1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.* [#18](https://github.com/ryarmst/The-Orchestrator/issues/18) records an answer (2026-12-28): many do, the person signs in at the display of the machine that runs the constructor, and passkeys are left out for now. Lending was built before the window all the same, and the window is next.
+1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.* [#18](https://github.com/ryarmst/The-Orchestrator/issues/18) records an answer (2026-12-28): many do, the person signs in at the display of the machine that runs the constructor, and passkeys are left out for now. Lending was built first all the same, and the window after it.
 2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
 3. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
 4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm now.* Computed sign-in waits for them, and the Orchestrator needs them too if it is written in TypeScript. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.

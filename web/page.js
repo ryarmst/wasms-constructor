@@ -15,6 +15,8 @@ function make(tag, { text, className, ...rest } = {}, ...children) {
   e.append(...children.filter(Boolean));
   return e;
 }
+const WHAT = { code: "a code is needed", act: "something to do", "sign-in": "sign in" };
+const DONE = { code: "Give the code", act: "Done", "sign-in": "I am signed in" };
 const button = (text, onclick, className = "") => make("button", { text, type: "button", className, onclick });
 
 /** Keeps what is there for the same key, so that a code being typed or a button being clicked is not replaced. */
@@ -64,20 +66,27 @@ async function act(path, body) {
 
 function personCard(r) {
   const value = make("input", { autocomplete: "one-time-code", required: true, ariaLabel: `Code for ${r.state}` });
-  const form = make("form", { className: "row" }, r.kind === "code" && value, make("button", { text: r.kind === "code" ? "Give the code" : "Done", className: "main" }), button("Refuse", () => act("/requests", { id: r.id, refuse: true }), "danger"), make("span", { className: "quiet left" }));
+  const form = make("form", { className: "row" }, r.kind === "code" && value, make("button", { text: DONE[r.kind], className: "main" }), (r.kind === "sign-in" || (r.kind === "act" && r.raisedBy === "agent" && current.canShow)) && button("Show the window", () => act("/window", { state: r.state })), button("Refuse", () => act("/requests", { id: r.id, refuse: true }), "danger"), make("span", { className: "quiet left" }));
   form.onsubmit = (e) => {
     e.preventDefault();
     void act("/requests", { id: r.id, value: value.value });
   };
-  const card = make("div", { className: "card" }, make("h3", { text: `${r.state}: ${r.kind === "code" ? "a code is needed" : "something to do"} on ${r.host}` }), make("p", { text: r.raisedBy === "agent" ? `The agent says: ${r.question}` : r.question }));
+  const card = make("div", { className: "card" }, make("h3", { text: `${r.state}: ${WHAT[r.kind]} on ${r.host}` }), make("p", { text: r.raisedBy === "agent" ? `The agent says: ${r.question}` : r.question }));
   if (r.hasPicture)
     void fetch(`/pictures/${r.id}`, { headers: headers() }).then(async (p) => {
       if (!p.ok) return;
       const src = URL.createObjectURL(await p.blob());
       form.before(make("img", { src, alt: `The page of ${r.state} when this was asked`, onload: () => URL.revokeObjectURL(src) }));
     }).catch(() => {});
-  card.append(form);
+  card.append(form, make("p", { className: "quiet blocked", hidden: true }));
   return card;
+}
+
+function updatePerson(card, r) {
+  card.dataset.expires = r.expires;
+  const note = card.querySelector(".blocked");
+  note.hidden = !r.blocked.length;
+  note.textContent = show(`Blocked in the window: ${r.blocked.join(", ")}. If the sign-in needs them, add them to scope.signIn in the engagement file and start again. Hosts of scripts and pictures alone can be allowed here when a card asks for them.`);
 }
 
 function countDown() {
@@ -132,7 +141,7 @@ const hostCard = (h) => make("div", { className: "card" }, make("h3", { text: `L
 const lines = (container, texts) => sync(container, texts.map((text, i) => ({ text, i })), (x) => `${x.i} ${x.text}`, (x) => make("li", { text: x.text }));
 
 function stateRow(s) {
-  const row = make("tr", {}, make("td", { text: s.name }), make("td"), make("td"), make("td"), make("td", {}, s.signIn === "form" && button("Sign in", () => act("/sign-in", { state: s.name }))));
+  const row = make("tr", {}, make("td", { text: s.name }), make("td"), make("td"), make("td"), make("td", {}, (s.signIn === "form" || s.signIn === "person") && button("Sign in", () => act("/sign-in", { state: s.name }), "sign-in"), button("Take over", () => act("/take-over", { state: s.name }), "take"), button("Show the window", () => act("/window", { state: s.name }), "window"), button("Hand back", () => act("/hand-back", { state: s.name }), "hand main")));
   const back = button("Take back", () => confirm(`Take ${s.name} back? The scan is not told, and the State has to sign in again.`) && act("/loans/return", { id: back.dataset.loan, drop: true }), "back danger");
   row.lastChild.append(back);
   return row;
@@ -150,7 +159,7 @@ function render(s) {
 
   const open = s.approvals.filter((a) => a.status === "open");
   const groups = [...Map.groupBy(open, (a) => a.group)];
-  sync($("requests"), s.requests, (r) => r.id, personCard, (e, r) => (e.dataset.expires = r.expires));
+  sync($("requests"), s.requests, (r) => r.id, personCard, updatePerson);
   sync($("hosts"), s.hosts, (h) => h.host, hostCard);
   sync($("approvals"), groups, ([key]) => key, approvalCard, (e, [, group]) => updateApproval(e, group));
   const waiting = s.requests.length + s.hosts.length + groups.length;
@@ -161,13 +170,18 @@ function render(s) {
   sync($("states"), s.states, (x) => x.name, stateRow, (e, x) => {
     const [, owner, session, unsaved] = e.children;
     const loan = s.loans.find((l) => l.state === x.name);
-    owner.textContent = loan ? show(`a scan${loan.for ? ` (${loan.for})` : ""} until ${new Date(loan.expires).toLocaleTimeString()}${loan.status === "waiting" ? ", signing in" : ""}`) : x.owner;
+    owner.textContent = loan ? show(`a scan${loan.for ? ` (${loan.for})` : ""} until ${new Date(loan.expires).toLocaleTimeString()}${loan.status === "waiting" ? ", signing in" : ""}`) : x.owner === "person" && x.window ? "you, in its window" : x.owner;
     const back = e.querySelector(".back");
     back.hidden = !loan || loan.status === "returning";
     if (loan) back.dataset.loan = loan.id;
     session.textContent = show(x.signIn ? `${x.session}${x.detail ? ` (${x.detail})` : ""}` : "no sign-in");
     unsaved.textContent = x.unsaved;
-    const signIn = e.querySelector("button:not(.back)");
+    const taken = x.owner === "person" && x.window && !s.requests.some((r) => r.state === x.name);
+    e.querySelector(".hand").hidden = e.querySelector(".window").hidden = !taken;
+    const take = e.querySelector(".take");
+    take.hidden = !s.canShow || x.owner !== "agent";
+    take.disabled = s.paused;
+    const signIn = e.querySelector(".sign-in");
     if (signIn) signIn.disabled = x.owner !== "agent" || s.paused;
   });
   $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes`;

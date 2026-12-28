@@ -3,8 +3,8 @@ import type { Recorder } from "./recorder.js";
 
 export interface PersonRequest {
   id: string;
-  /** code: gives a value. act: does something and says so. */
-  kind: "code" | "act";
+  /** code: gives a value. act: does something and says so. sign-in: signs in in the State's window and says so. */
+  kind: "code" | "act" | "sign-in";
   state: string;
   host: string;
   question: string;
@@ -23,6 +23,7 @@ export class PersonRequests {
   readonly all: PersonRequest[] = [];
   private readonly settle = new Map<string, (a: Answer) => void>();
   private readonly watchers = new Set<() => void>();
+  private closed = false;
 
   constructor(
     private readonly recorder: Recorder,
@@ -30,6 +31,7 @@ export class PersonRequests {
   ) {}
 
   raise(request: Omit<PersonRequest, "id" | "created" | "expires" | "status">, validFor: number): { request: PersonRequest; answer: Promise<Answer> } {
+    if (this.closed) throw new Error("the run stopped");
     const now = Date.now();
     const full: PersonRequest = { ...request, id: randomBytes(3).toString("hex"), created: now, expires: now + validFor, status: "open" };
     this.all.push(full);
@@ -66,6 +68,7 @@ export class PersonRequests {
   }
 
   close() {
+    this.closed = true;
     for (const r of this.open) this.finish(r, { ok: false, why: "expired" });
   }
 

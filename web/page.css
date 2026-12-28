@@ -37,3 +37,5 @@ li { margin: .2rem 0; overflow-wrap: anywhere; }
 #narrow label { display: grid; font-size: .85rem; }
 #log { max-height: 24rem; margin-top: .5rem; padding: 0; overflow: auto; list-style: none; font: .82rem/1.5 ui-monospace, monospace; }
 #log .refused { color: var(--bad); }
+
+td button { margin: 2px 4px 2px 0; }

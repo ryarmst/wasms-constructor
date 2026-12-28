@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Dialog, type Page, type Route } from "playwright";
 import type { Recorder } from "./recorder.js";
 
 export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
@@ -17,6 +17,17 @@ const ARGS = [
   "--disable-quic",
   "--dns-prefetch-disable",
 ];
+
+/** Whether a window could be seen on this machine. */
+export const hasDisplay = () => process.platform !== "linux" || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+
+export interface BrowserOptions {
+  storageState?: StorageState | undefined;
+  /** It is a window for a person, who can change its size. */
+  window: boolean;
+  /** Whether a person acts in it now, and answers its dialogs. */
+  attended: () => boolean;
+}
 
 export async function launch(headless = true): Promise<Browser> {
   // Contexts have proxies of their own. Whatever does not belong to one gets a port where nothing listens.
@@ -39,30 +50,34 @@ interface StackTrace {
 /** The browser of one State: a context, and the page the agent is looking at. */
 export class StateBrowser {
   private current?: Page;
+  private opening: Promise<Page> | undefined;
   private messages: string[] = [];
+  private readonly dialogs = new Set<Dialog>();
 
   private constructor(
     readonly context: BrowserContext,
     private readonly state: string,
     private readonly recorder: Recorder,
+    private readonly attended: () => boolean,
   ) {}
 
-  static async open(browser: Browser, state: string, proxy: { server: string; username: string; password: string }, recorder: Recorder, storageState?: StorageState): Promise<StateBrowser> {
-    const context = await browser.newContext({ proxy: { ...proxy, bypass: "<-loopback>" }, ignoreHTTPSErrors: true, acceptDownloads: false, viewport: { width: 1280, height: 900 }, ...(storageState ? { storageState } : {}) });
+  static async open(browser: Browser, state: string, proxy: { server: string; username: string; password: string }, recorder: Recorder, { storageState, window, attended }: BrowserOptions): Promise<StateBrowser> {
+    const context = await browser.newContext({ proxy: { ...proxy, bypass: "<-loopback>" }, ignoreHTTPSErrors: true, acceptDownloads: false, viewport: window ? null : { width: 1280, height: 900 }, ...(storageState ? { storageState } : {}) });
     context.setDefaultTimeout(10_000);
-    const self = new StateBrowser(context, state, recorder);
+    const self = new StateBrowser(context, state, recorder, attended);
     context.on("page", (page) => void self.watch(page));
     return self;
   }
 
   async page(): Promise<Page> {
-    if (!this.current || this.current.isClosed()) {
+    if (this.current && !this.current.isClosed()) return this.current;
+    // Two callers at once get the same new page.
+    return (this.opening ??= (async () => {
       const open = this.context.pages().filter((p) => !p.isClosed()).at(-1);
       const page = open ?? (await this.context.newPage());
       await this.watch(page);
-      this.current = page;
-    }
-    return this.current;
+      return (this.current = page);
+    })().finally(() => (this.opening = undefined)));
   }
 
   /** What happened beside the page since the last call: dialogs and new windows. */
@@ -70,14 +85,33 @@ export class StateBrowser {
     return this.messages.splice(0);
   }
 
-  /** What the open tabs hold in sessionStorage under these names. */
-  async sessionValues(origins: string[], names: string[]): Promise<StoredValue[]> {
+  /** The address of the page, or nothing when there is none. */
+  get address(): string {
+    return (this.current && !this.current.isClosed() ? this.current : this.context.pages().at(-1))?.url() ?? "";
+  }
+
+  /** Brings the page to the front of a person's screen. An empty one goes to `start`. */
+  async show(start: string) {
+    const page = await this.page();
+    // Whatever goes wrong with the address, the person sees it in the window.
+    if (!/^https?:/.test(page.url())) await page.goto(start, { waitUntil: "commit", timeout: 20_000 }).catch(() => {});
+    await page.bringToFront().catch(() => {});
+  }
+
+  /** Closes the dialogs that a person left open. The page stands still until then. */
+  async dismissDialogs() {
+    for (const dialog of this.dialogs) await dialog.dismiss().catch(() => {});
+    this.dialogs.clear();
+  }
+
+  /** What the open tabs hold in sessionStorage, under these names or all of it. */
+  async sessionValues(origins: string[], names?: string[]): Promise<StoredValue[]> {
     const found = new Map<string, StoredValue>();
-    if (names.length)
+    if (names?.length !== 0)
       for (const page of this.context.pages()) {
         const origin = URL.canParse(page.url()) ? new URL(page.url()).origin : "";
         if (!origins.includes(origin)) continue;
-        const values = await page.evaluate((names) => names.map((n) => [n, sessionStorage.getItem(n)] as const), names);
+        const values = await page.evaluate((names) => (names ?? Object.keys(sessionStorage)).map((n) => [n, sessionStorage.getItem(n)] as const), names);
         for (const [name, value] of values) if (value !== null) found.set(`${origin} ${name}`, { origin, area: "session", name, value });
       }
     return [...found.values()];
@@ -128,6 +162,7 @@ export class StateBrowser {
       this.current = page;
     }
     page.on("dialog", (dialog) => {
+      if (this.attended()) return void this.dialogs.add(dialog);
       this.messages.push(`The page showed a ${dialog.type()} dialog, which was accepted: ${JSON.stringify(dialog.message().slice(0, 300))}`);
       dialog.accept().catch(() => {});
     });

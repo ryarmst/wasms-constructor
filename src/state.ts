@@ -21,6 +21,10 @@ export class StateSession {
   lent = false;
   /** While its pages are being stopped, their requests wait for the end of that, so that no page sees a refusal and signs out. */
   pagesGone: Promise<void> | undefined;
+  /** A person acts in the State's window, during a sign-in or because they took the State over. */
+  window = false;
+  /** What a person did with the State when they last had it. */
+  handedBack?: { at: number; requests: string[] };
   codesUsed = 0;
   /** The tool that is running, recorded as how its requests were found. */
   how = "page";
