@@ -13,6 +13,7 @@ import { Leads } from "./leads.js";
 import { exclusionsOf } from "./model.js";
 import type { PersonRequest } from "./person.js";
 import { isScript, readHar, typeOf } from "./recorder.js";
+import { FileSecrets } from "./secrets.js";
 
 const USAGE = `Usage:
   wasms-constructor up <engagement.yaml> [--port 4747] [--show-browser] [--model <folder> [--engagement <name>]]
@@ -35,7 +36,8 @@ function describe(r: PersonRequest): string {
 }
 
 async function up(file: string, port: number, showBrowser: boolean, model?: { folder: string; engagement?: string }) {
-  const { config, secrets } = await loadConfig(file);
+  const config = await loadConfig(file);
+  const secrets = new FileSecrets(resolve(dirname(file), config.secretsFile));
   const targets = config.scope.targets.map((t) => t.origin);
   for (const target of targets) {
     const host = new URL(target).hostname.replace(/^\[|\]$/g, "");

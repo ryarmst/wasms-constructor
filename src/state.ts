@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Secret, StateConfig } from "./config.js";
+import type { StateConfig } from "./config.js";
+import type { StateSecrets } from "./secrets.js";
 
 export type Owner = "agent" | "sign-in" | "person";
 
@@ -24,17 +25,37 @@ export class StateSession {
   signInValues: string[] = [];
   /** The latest Authorization header the browser sent, by origin. */
   readonly tokens = new Map<string, string>();
+  private header: Promise<string> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     readonly config: StateConfig,
-    readonly secret: Secret | undefined,
+    readonly secrets: StateSecrets,
   ) {
     if (config.signIn === "static") this.session = "signed in";
   }
 
   get name() {
     return this.config.name;
+  }
+
+  /** static: what its header holds. Fetched for the first request that needs it, and kept until the run stops. */
+  staticHeader(): Promise<string> {
+    const handle = this.config.secret!;
+    this.header ??= this.secrets.get(handle, "header").then(
+      ({ value }) => {
+        if (!value) throw new Error(`the secret ${handle} has no value`);
+        return value;
+      },
+    );
+    // The next request asks again.
+    this.header.catch(() => (this.header = undefined));
+    return this.header;
+  }
+
+  forget() {
+    this.header = undefined;
+    this.signInValues = [];
   }
 
   /** Runs one agent call at a time, and none while someone else has the State. */

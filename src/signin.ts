@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright";
 import type { StateBrowser } from "./browser.js";
-import type { Secret, StateConfig } from "./config.js";
+import type { StateConfig } from "./config.js";
+import type { Secret } from "./secrets.js";
 import type { StateSession } from "./state.js";
 import { totp } from "./totp.js";
 
@@ -14,6 +15,7 @@ export interface SignInContext {
   state: StateSession;
   browser: StateBrowser;
   loginUrl: string;
+  secret: Secret;
   /** Asks a person for the code that was just sent. Undefined when none comes. */
   code: (page: Page, attempt: number) => Promise<string | undefined>;
 }
@@ -47,9 +49,9 @@ async function remember(page: Page) {
 }
 
 /** Fills in a login form. Throws with the reason when it did not work. */
-export async function signInWithForm({ state, browser, loginUrl, code }: SignInContext): Promise<void> {
+export async function signInWithForm({ state, browser, loginUrl, secret, code }: SignInContext): Promise<void> {
   const config: StateConfig = state.config;
-  const { username, password } = state.secret as Secret;
+  const { username, password } = secret;
   if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
   const page = await browser.page();
   state.signInValues = [username, password];
@@ -60,17 +62,17 @@ export async function signInWithForm({ state, browser, loginUrl, code }: SignInC
   const nameField = await until(10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME));
   if (!nameField) throw new Error(`no user name field on ${loginUrl}; set fields.username`);
   await nameField.fill(username);
-  let secret = await passwordField();
-  if (!secret) {
+  let second = await passwordField();
+  if (!second) {
     // Some applications ask for the name first and for the password on the next page.
     await submit(nameField, page, config.fields.submit);
-    secret = await until(10_000, passwordField);
-    if (!secret) throw new Error("no password field appeared; set fields.password");
+    second = await until(10_000, passwordField);
+    if (!second) throw new Error("no password field appeared; set fields.password");
   }
-  await secret.fill(password);
+  await second.fill(password);
   await remember(page);
   const triggered = Date.now();
-  await submit(secret, page, config.fields.submit);
+  await submit(second, page, config.fields.submit);
 
   let emptySince = 0;
   const after = await until(15_000, async () => {
@@ -92,7 +94,7 @@ export async function signInWithForm({ state, browser, loginUrl, code }: SignInC
   for (const attempt of [1, 2]) {
     const field = await codeField();
     if (!field) return;
-    const value = config.code.from === "totp" ? totp(state.secret?.totp ?? "") : await code(page, attempt);
+    const value = config.code.from === "totp" ? totp(secret.totp ?? "") : await code(page, attempt);
     if (!value) throw new Error(`no code was given for the message sent at ${new Date(triggered).toISOString()}`);
     state.signInValues.push(value);
     await field.fill(value);

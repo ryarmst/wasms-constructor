@@ -6,7 +6,7 @@ import type { Browser, Locator, Page } from "playwright";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { launch, StateBrowser, type StorageState } from "./browser.js";
 import { classify } from "./classify.js";
-import { ConfigError, duration, type Config, type Secret } from "./config.js";
+import { ConfigError, duration, type Config } from "./config.js";
 import { Dialer, type Lookup } from "./dialer.js";
 import { generalise, Leads, type Lead } from "./leads.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
@@ -15,6 +15,7 @@ import { CALL_HEADER, StateProxy } from "./proxy.js";
 import { isScript, Recorder, typeOf } from "./recorder.js";
 import { readHtml } from "./responses.js";
 import type { Exclusion } from "./scope.js";
+import { StateSecrets, type SecretProvider } from "./secrets.js";
 import { signInWithForm } from "./signin.js";
 import { StateSession } from "./state.js";
 
@@ -85,7 +86,7 @@ export class Constructor {
 
   constructor(
     readonly config: Config,
-    private readonly secrets: Map<string, Secret>,
+    private readonly secrets: SecretProvider,
     readonly folder: string,
     private readonly options: Options = {},
   ) {
@@ -99,7 +100,7 @@ export class Constructor {
       if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state, method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: factsOf(e).operations });
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended)/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
+    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret )/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.dialer = new Dialer(
       (host, port) => this.policy.reach(host, port),
@@ -133,10 +134,13 @@ export class Constructor {
   }
 
   async start() {
+    const handles = [...new Set(this.config.states.flatMap((s) => s.secret ?? []))];
+    const missing = handles.length ? await this.secrets.missing(handles) : [];
+    if (missing.length) throw new ConfigError(`no secret named ${missing.join(", ")}`);
     const upstream = await this.dialer.listen();
     const ca = await generateCACertificate({ subject: { commonName: "wasms-constructor" } });
     for (const config of this.config.states) {
-      const session = new StateSession(config, config.secret ? this.secrets.get(config.secret) : undefined);
+      const session = new StateSession(config, new StateSecrets(config.name, config.secret ? [config.secret] : [], this.secrets, (type, data) => this.recorder.log(type, data)));
       const proxy = new StateProxy(session, this.policy, this.recorder, this.dialer, upstream, ca, this.options.maxBody);
       await proxy.start();
       this.states.set(config.name.toLowerCase(), { session, proxy });
@@ -154,6 +158,7 @@ export class Constructor {
     await this.chromium?.close();
     await Promise.all([...this.states.values()].map((s) => s.proxy.stop()));
     await this.dialer.close();
+    for (const { session } of this.states.values()) session.forget();
     this.recorder.log("stop", {});
   }
 
@@ -445,7 +450,11 @@ export class Constructor {
     const { session } = runtime;
     const { config } = session;
     if (!config.signIn) return { done: true, ok: true, detail: `${session.name} has no sign-in` };
-    if (config.signIn === "static") return { done: true, ok: true, detail: `${session.name} sends its ${config.header} header with every request` };
+    if (config.signIn === "static")
+      return session.staticHeader().then(
+        () => ({ done: true, ok: true, detail: `${session.name} sends its ${config.header} header with every request` }),
+        (err: Error) => ({ done: true, ok: false, detail: err.message }),
+      );
     if (config.signIn === "person") return { done: true, ok: false, detail: "signing in by a person is not built yet (phase C3)" };
     const byPerson = config.code?.from === "person";
     if (byPerson && session.codesUsed >= this.config.limits.codes) return { done: true, ok: false, detail: `limit of ${this.config.limits.codes} codes reached` };
@@ -461,8 +470,9 @@ export class Constructor {
         raised(request);
         const ready = await answer;
         if (!ready.ok) throw new Error(`the person request was ${ready.why}`);
-        session.codesUsed++;
       }
+      const secret = await session.secrets.get(config.secret!, "sign-in");
+      if (byPerson) session.codesUsed++;
       // A new sign-in starts without the old session.
       const browser = await this.browserOf(runtime);
       await browser.context.clearCookies();
@@ -471,6 +481,7 @@ export class Constructor {
         state: session,
         browser,
         loginUrl: new URL(config.loginUrl, this.origin).href,
+        secret,
         code: async (page, attempt) => {
           const { request, answer } = this.people.raise({ kind: "code", state: session.name, host: new URL(page.url()).host, question: attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", raisedBy: "constructor" }, duration(config.code!.validFor));
           raised(request);

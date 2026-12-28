@@ -148,11 +148,15 @@ export class StateProxy {
     // A sign-in is excused from the rules, and never from the scope.
     if (decision.action !== "allow" && decision.layer === "rules" && signingIn && this.isSignInRequest(r, url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in", layer: "rules" };
     if (decision.action !== "allow") return refuse(reason(decision));
+    if (state.config.signIn === "static") {
+      const value = await state.staticHeader().catch((err: Error) => err);
+      if (value instanceof Error) return refuse(value.message);
+      headers[state.config.header.toLowerCase()] = value;
+    }
     const limit = await policy.spend(classified);
     if (limit) return refuse(limit);
 
-    if (state.config.signIn === "static") headers[state.config.header.toLowerCase()] = state.secret?.value ?? "";
-    else if (!call && headers.authorization) state.tokens.set(url.origin, first(headers.authorization));
+    if (state.config.signIn !== "static" && !call && headers.authorization) state.tokens.set(url.origin, first(headers.authorization));
 
     const body = await r.body.getDecodedBuffer().catch(() => undefined);
     this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });

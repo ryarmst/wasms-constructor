@@ -1,5 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { parse } from "yaml";
 import * as z from "zod";
 
@@ -112,9 +111,6 @@ export type ExclusionConfig = z.output<typeof Exclusion>;
 export type RuleConfig = z.output<typeof Rule>;
 export type StateConfig = z.output<typeof State>;
 
-const Secret = z.strictObject({ username: z.string().optional(), password: z.string().optional(), totp: z.string().optional(), value: z.string().optional() });
-export type Secret = z.output<typeof Secret>;
-
 export class ConfigError extends Error {}
 
 export function check<T extends z.ZodType>(schema: T, value: unknown, file: string): z.output<T> {
@@ -131,25 +127,14 @@ export function parseConfig(text: string, file = "engagement"): Config {
 }
 
 /** Reads a configuration from a file, or from standard input when the file is `-`. */
-export async function loadConfig(file: string, stdin: AsyncIterable<Buffer> = process.stdin): Promise<{ config: Config; secrets: Map<string, Secret> }> {
+export async function loadConfig(file: string, stdin: AsyncIterable<Buffer> = process.stdin): Promise<Config> {
   let text: string;
   if (file === "-") {
     const chunks: Buffer[] = [];
     for await (const c of stdin) chunks.push(c);
     text = Buffer.concat(chunks).toString("utf8");
   } else text = await readFile(file, "utf8");
-  const config = parseConfig(text, file === "-" ? "standard input" : file);
-  const needed = config.states.flatMap((s) => (s.secret ? [s.secret] : []));
-  const secrets = new Map<string, Secret>();
-  if (needed.length) {
-    const path = resolve(dirname(file), config.secretsFile);
-    const info = await stat(path).catch(() => undefined);
-    if (!info) throw new ConfigError(`${path}: not found, and States need ${needed.join(", ")}`);
-    if (process.platform !== "win32" && info.mode & 0o077) throw new ConfigError(`${path}: other users can read it. Run: chmod 600 ${path}`);
-    for (const [name, secret] of Object.entries(check(z.record(z.string(), Secret), parse(await readFile(path, "utf8")), path))) secrets.set(name, secret);
-    for (const name of needed) if (!secrets.has(name)) throw new ConfigError(`${path}: no secret named ${name}`);
-  }
-  return { config, secrets };
+  return parseConfig(text, file === "-" ? "standard input" : file);
 }
 
 export function duration(text: string): number {

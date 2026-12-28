@@ -2,7 +2,7 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so is the scope check of C3. **Use it on local test applications only:** approvals, the web page and the container setup are still missing.
+The [design](docs/design.md) explains why it is built this way. Phases C1 and C2 are built, except computed sign-in, and so are the scope check and the handling of secrets of C3. **Use it on local test applications only:** approvals, the web page and the container setup are still missing.
 
 ## Run it
 
@@ -32,6 +32,8 @@ node dist/cli.js answer engagement.yaml <id>
 | `--show-browser` | Shows the browser windows |
 | `--model <folder>` | Also refuses what this WASMS application folder leaves out. `--engagement <name>` chooses one if it has several. |
 | `WASMS_CONSTRUCTOR_CHROMIUM` | Path of a Chromium to use instead of Playwright's |
+
+`up` checks that `secrets.yaml` has every secret the States name. It reads the values only when a State signs in or sends its first request, so a corrected password counts from the next sign-in, without a restart. A State with `signIn: static` keeps its value until the run stops.
 
 ## Say what is in scope
 
@@ -85,7 +87,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
 | `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, keys (shortened), other hosts, and places that were not worked out |
-| `log.jsonl` | Tool calls, requests, refusals, sign-ins, person requests and WebSocket messages |
+| `log.jsonl` | Tool calls, requests, refusals, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
 
 HAR files contain the test passwords and codes that were sent. Use accounts made for testing.
@@ -106,4 +108,4 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/scope.test.ts` covers the scope, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.

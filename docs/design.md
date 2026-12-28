@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first step of **C3**, the scope; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
+Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first two steps of **C3**, scope and secrets; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
 
 ## Purpose
 
@@ -456,12 +456,13 @@ A State names its secret by a handle such as `shop/alice`, the form WASMS uses f
 | Provider | Used |
 | --- | --- |
 | `secrets.yaml` beside the configuration, readable only by its owner and outside the repository | Alone |
-| A loopback address with a token, both given in the configuration | Under the Orchestrator, which can put any vault behind it |
+| A loopback address with a token, both given in the configuration. Not built yet. | Under the Orchestrator, which can put any vault behind it |
 
-- **Fetched when needed.** A form sign-in fetches its secret when it starts and drops it when it ends. A `static` or computed State needs its secret for each request, and keeps it in memory until the run stops. Today all secrets are read at startup.
-- **Checked early.** At startup the constructor asks only whether each handle exists, so a missing one shows before the run and not in the middle.
-- **Only what the configuration names.** The provider is asked only for handles that a State in the configuration lists. A computed sign-in follows a recipe from the model, which a language model may have written. That recipe can use only the secrets of its own State.
-- **Logged without the value:** the handle, the State and the time.
+- **Fetched when needed.** A form sign-in fetches its secret when it starts, after the person has said they are ready for a code, and drops it when it ends. A `static` State fetches its secret for the first request that is allowed to go out, and keeps it in memory until the run stops. A computed State will do the same. If the secret cannot be fetched, the request is refused, and the next one tries again.
+- **Checked early.** At startup the constructor asks only whether each handle exists, so a missing one shows before the run and not in the middle. For `secrets.yaml` this means reading the file once and keeping nothing of it.
+- **Only what the configuration names.** The provider is asked only for handles that a State in the configuration lists. A computed sign-in follows a recipe from the model, which a language model may have written. That recipe can use only the secrets of its own State. The check is built and tested; the recipes are not built.
+- **Logged without the value:** the handle, the State, the time and what it was for. Refusals and failures are logged too.
+- **Errors do not quote it.** The agent sees why a sign-in failed. A YAML parser quotes the line it stumbles over, so the constructor gives only the line number. An unexpected error from a provider is reported without its text.
 
 ### Lending a session
 
@@ -640,7 +641,7 @@ Steps 1 and 2 come first because the later ones build on the configuration. If m
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-**C3 on 2026-12-28:** step 1 is built, and `test/scope.test.ts` is its test. The other five steps are not started.
+**C3 on 2026-12-28:** steps 1 and 2 are built. `test/scope.test.ts` and `test/secrets.test.ts` are their tests. The other four steps are not started, and neither is the provider that the Orchestrator will use.
 
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 
