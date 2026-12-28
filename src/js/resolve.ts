@@ -54,7 +54,10 @@ export class Resolver {
     const calls: Node[] = [];
     for (const m of list) for (const node of walk(m.root)) {
       if (node.type === "CallExpression" || node.type === "NewExpression") calls.push(node);
-      if (node.type === "CallExpression") this.findOldClass(node);
+      if (node.type === "CallExpression") {
+        this.findOldClass(node);
+        this.findEnum(node);
+      }
       if (node.type === "ObjectExpression" || node.type === "ArrayExpression") this.findPacked(node);
       if (node.type === "Property" || node.type === "MethodDefinition" || node.type === "PropertyDefinition") {
         const name = keyName(node);
@@ -69,6 +72,7 @@ export class Resolver {
         list.push({ call, env });
       }
     }
+    for (const call of calls) this.findKeyed(call);
   }
 
   tick() {
@@ -124,6 +128,33 @@ export class Resolver {
     if (!name || name.length < 3 || COMMON.has(name)) return [];
     const same = this.methods.get(name) ?? [];
     return same.length === 1 ? [{ node: same[0], env: NONE }] : [];
+  }
+
+  /** `(function (e) { e.A = "x" })(X || (X = {}))`, as TypeScript writes an enum. `follow` handles the form that returns `e`. */
+  private findEnum(call: Node) {
+    const [arg] = call.arguments;
+    if (arg?.type !== "LogicalExpression" || arg.left.type !== "Identifier" || !this.enumMembers(call)) return;
+    lookup(arg.left.scope, arg.left.name)?.defs.unshift(call);
+  }
+
+  private enumMembers(call: Node): Map<string, Node[]> | undefined {
+    const { callee, arguments: args } = call;
+    if (!isFunction(callee) || args.length !== 1 || callee.params[0]?.type !== "Identifier") return undefined;
+    if (args[0].type !== "LogicalExpression" && !(args[0].type === "ObjectExpression" && !args[0].properties.length)) return undefined;
+    const props = lookup(callee.params[0].scope, callee.params[0].name)?.props;
+    return props?.size ? props : undefined;
+  }
+
+  /** `useSWR(address, (address) => get(address))`: the library calls the function with the key that stands before it. */
+  private findKeyed(call: Node) {
+    const [key, given] = call.arguments;
+    if (!key || !given || !/^(ArrowFunctionExpression|FunctionExpression|Identifier)$/.test(given.type)) return;
+    if (isFunction(key) || key.type === "ObjectExpression" || (key.type === "Literal" && !String(key.value).includes("/"))) return;
+    this.refuel(500);
+    for (const { node } of this.follow(given, NONE)) {
+      if (!isFunction(node) || !node.params.length || this.sites.has(node)) continue;
+      this.sites.set(node, [{ call: { ...call, arguments: [key] }, env: NONE }]);
+    }
   }
 
   private constructorOf(r: Ref): Ref[] {
@@ -203,6 +234,7 @@ export class Resolver {
         });
       }
       case "CallExpression": {
+        if (this.enumMembers(node)) return here;
         const packed = this.required(node);
         if (packed) return packed;
         if (this.isObjectHelper(node, "freeze") || this.isObjectHelper(node, "seal")) return go(node.arguments[0]);
@@ -258,6 +290,7 @@ export class Resolver {
     }
     const old = this.oldClasses.get(node);
     if (old) return old.has(name) ? [{ node: old.get(name), env }] : (this.assignedToThis(node).get(name) ?? []).flatMap(go);
+    if (node.type === "CallExpression") return (this.enumMembers(node)?.get(name) ?? []).flatMap(go);
     if (node.type === "Program") return this.exported(node.module, name, depth);
     if (this.packedFunctions.has(node)) return this.packedExport(node, name, depth);
     return [];
@@ -384,7 +417,11 @@ export class Resolver {
       case "CallExpression": {
         const { callee, arguments: args } = node;
         const name = callee.type === "MemberExpression" ? keyName(callee) : callee.name;
-        if (callee.type === "Identifier" && /^(encodeURIComponent|encodeURI|decodeURIComponent|decodeURI|String)$/.test(name)) return go(args[0]);
+        if (callee.type === "Identifier" && /^(encodeURIComponent|encodeURI|decodeURIComponent|decodeURI|String)$/.test(name)) {
+          // `encodeURIComponent(name ?? "")` is still a place for a value.
+          const values = go(args[0]).filter((t) => textOfParts(t));
+          return values.length ? values : gap(args[0]);
+        }
         if (callee.type === "MemberExpression") {
           if (name === "concat") return join([go(callee.object), ...args.map((a: Node) => go(a))]);
           if (/^(toString|trim|toLocaleLowerCase|valueOf|href)$/.test(name)) return go(callee.object);
@@ -447,6 +484,8 @@ export class Resolver {
     });
   }
 }
+
+const textOfParts = (t: Text) => t.some((p) => typeof p !== "string" || p);
 
 function resolveUrls(paths: Text[], bases: Text[]): Text[] {
   return paths.flatMap((p) => (typeof p[0] === "string" && /^(https?:|\/)/.test(p[0]) ? [p] : bases.map((b) => [...b, ...p]))).slice(0, MAX_TEXTS);

@@ -1,18 +1,22 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { addressKind } from "./address.js";
+import { analyze, type KnownScript } from "./analysis.js";
 import { ConfigError, loadConfig, parseConfig } from "./config.js";
 import { Constructor } from "./constructor.js";
 import { listen } from "./http.js";
+import { Leads } from "./leads.js";
 import type { PersonRequest } from "./person.js";
+import { isScript, readHar, typeOf } from "./recorder.js";
 
 const USAGE = `Usage:
   wasms-constructor up <engagement.yaml> [--port 4747] [--show-browser]
   wasms-constructor requests <engagement.yaml>
+  wasms-constructor analyze <capture.har> --out <folder>         finds leads in a recording, without sending anything
   wasms-constructor answer <engagement.yaml> <id> [--refuse]     the code is read from the terminal
 
 --port must be the same for all three.`;
@@ -54,6 +58,23 @@ Stop with Ctrl+C. Traffic that is not saved yet is saved then.`);
   for (const s of c.recorder.save()) console.log(`Saved ${s.entries} exchanges of ${s.state}: ${s.har}`);
 }
 
+/** Leads from a HAR file of any tool. The host with the most requests counts as the application. */
+async function analyzeFile(file: string, out: string) {
+  const exchanges = readHar(readFileSync(file, "utf8"));
+  const origins = Map.groupBy(exchanges, (e) => new URL(e.url).origin);
+  const [origin] = [...origins].sort((a, b) => b[1].length - a[1].length)[0] ?? [];
+  if (!origin) throw new ConfigError(`${file}: no requests in it`);
+  const scripts = new Map<string, KnownScript>();
+  for (const e of exchanges) if (isScript(typeOf(e)) && e.response?.body?.length) scripts.set(e.url, { url: e.url, source: e.response.body.toString("utf8"), states: [] });
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  const leads = new Leads(out);
+  const result = await analyze({ scripts: [...scripts.values()], exchanges, origin, isTarget: (u) => u.origin === origin, leads });
+  const { added, known, ...rest } = result;
+  writeFileSync(join(out, "client.json"), JSON.stringify(rest, null, 2), { mode: 0o600 });
+  console.log(`${origin}: ${exchanges.length} exchanges, ${scripts.size} scripts\n${added} new leads, ${known} known: ${join(out, "leads.jsonl")}\n${rest.unresolved.length} places not worked out, and the client's routes, storage and sinks: ${join(out, "client.json")}`);
+  if (!scripts.size) console.log("The recording has no script bodies. Many tools leave them out unless told to keep them.");
+}
+
 /** Reads one line without showing it, or from a pipe. */
 async function readSecret(prompt: string): Promise<string> {
   const { stdin } = process;
@@ -79,7 +100,7 @@ async function operator(file: string, port: number, body?: unknown): Promise<unk
 }
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, help: { type: "boolean", default: false } } });
   const [command, file, id] = positionals;
   const port = Number(values.port);
   if (values.help || !command || !file || !Number.isInteger(port)) {
@@ -88,6 +109,7 @@ async function main() {
     return;
   }
   if (command === "up") return up(file, port, values["show-browser"]!);
+  if (command === "analyze" && values.out) return analyzeFile(file, values.out);
   if (command === "requests") {
     const open = (await operator(file, port)) as PersonRequest[];
     return console.log(open.length ? open.map(describe).join("\n") : "No open requests.");

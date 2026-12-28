@@ -15,6 +15,8 @@ export const CALL_HEADER = "x-wasms-constructor-call";
 export interface Outcome {
   refused?: string;
   exchange?: string;
+  /** Fetched by the constructor to read it. It counts as a script, which asset hosts may serve. */
+  script?: boolean;
 }
 
 const MAX_BODY = 32 * 1024 * 1024;
@@ -90,9 +92,9 @@ export class StateProxy {
   }
 
   /** Registers a direct request, so that its outcome can be told apart from a response of the application. */
-  expect(): { id: string; outcome: () => Outcome } {
+  expect(script = false): { id: string; outcome: () => Outcome } {
     const id = randomUUID();
-    this.calls.set(id, {});
+    this.calls.set(id, { script });
     return {
       id,
       outcome: () => {
@@ -111,10 +113,12 @@ export class StateProxy {
     const { state, policy } = this;
     const url = new URL(r.url);
     const signingIn = state.owner === "sign-in";
-    const group = policy.group(url, r.method, first(headers["sec-fetch-dest"]), signingIn);
+    const destination = call?.script ? "script" : first(headers["sec-fetch-dest"]);
+    const group = policy.group(url, r.method, destination, signingIn);
 
+    let operations: string[] = [];
     const refuse = (rule: string) => {
-      policy.refuse({ id: r.id, call: state.call, state: state.name, method: r.method, url: r.url, rule }, group);
+      policy.refuse({ id: r.id, call: state.call, state: state.name, method: r.method, url: r.url, rule }, group, operations);
       if (call) call.refused = rule;
       return { response: { statusCode: 403, headers: { "content-type": "application/json" }, body: JSON.stringify({ refusedBy: "wasms-constructor", rule }) } };
     };
@@ -128,13 +132,15 @@ export class StateProxy {
     if (group !== "target") {
       if (group === "asset") {
         for (const h of ["cookie", "authorization"]) delete headers[h];
-        if (first(headers["sec-fetch-dest"]) === "script") this.scripts.set(r.id, r.url);
+        if (destination === "script") this.scripts.set(r.id, r.url);
       }
       this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: `${url.origin}${url.pathname}` });
       return { headers };
     }
 
     const classified = classify({ method: r.method, url, headers: r.headers, body: await this.bodyOf(r) });
+    operations = classified.operations;
+    if (state.readOnly && !classified.kinds.has("read") && !new RegExp(state.config.refreshRequests, "i").test(url.pathname)) return refuse("the State is read-only during a crawl");
     let decision = policy.decide(r.method, url, classified);
     if (decision.action !== "allow" && signingIn && this.isSignInRequest(r, url, await r.body.getText().catch(() => ""))) decision = { action: "allow", rule: "part of the sign-in" };
     if (decision.action !== "allow") return refuse(reason(decision));

@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-27. **Phase C1 is built** except for its shopfront run; the rest is proposed. This revision adds discovery beyond the crawl, people testing alongside the agent, and sign-ins that wait for a person. It also takes in [Gemini's review](https://github.com/ryarmst/wasms-constructor/pull/1). [The last section](#changes-in-this-revision) lists what changed and why.
+Status: revised 2026-12-27. **Phase C1 is built** except for its shopfront run, and **C2** except for computed sign-in and its measurements; the rest is proposed. This revision adds discovery beyond the crawl, people testing alongside the agent, and sign-ins that wait for a person. It also takes in [Gemini's review](https://github.com/ryarmst/wasms-constructor/pull/1). [The last section](#changes-in-this-revision) lists what changed and why.
 
 ## Purpose
 
@@ -385,21 +385,21 @@ A **lead** is something that may exist and has not been confirmed. Every way of 
 
 | Field | Holds |
 | --- | --- |
-| What | A route, operation, parameter, field, host, client-side route or message listener, with the method, path template and body fields if known |
+| What | A route, operation, parameter, field or client-side route, with the method, path template and body fields if known |
 | Where from | Script and position, response, document, source file, person or guess |
 | Which States | The States that received the script or response it came from |
 | Status | `open`, `confirmed`, `refuted`, `blocked` (by a rule, a missing person or the scope) or `skipped`, with the exchange or rule that decided it |
 
 **When a lead enters the model.** A lead with a method and a path can become an Interaction at once, with `origin: inferred` and no Observations. WASMS accepts this today and `matrix` shows it as `UNTESTED` for every State. That fits a `DELETE` in an administrator's script, which should be on the map and should not be sent. A bare path or a guess stays a lead until a request answers.
 
-A refused request says little about whether the route exists. A 403 or 401 confirms a route only if a made-up path beside it gets a different answer.
+A refused request says little about whether the route exists. A 403 or 401 confirms a route only if a made-up path beside it gets a different answer. `send_request` makes that comparison for a `GET` that names its lead. A success that is an HTML page confirms no request, since many single-page applications answer every path with one.
 
 ### Reading scripts
 
 1. **Collect.** Every script the browser loads is saved under the hash of its content, with its URL and the States that received it. Source maps and scripts that are named but not loaded are fetched through the proxy under the same rules.
-2. **Extract.** Code parses each script and finds requests, GraphQL documents, client-side routes, WebSocket messages, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
+2. **Extract.** Code parses each script and finds requests, GraphQL documents, client-side routes, WebSocket and event stream addresses, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
 3. **Interpret.** The agent gets the unresolved places as short excerpts, for example a request function whose base path comes from a variable. It never needs a whole bundle in its context.
-4. **Compare.** Fields that a script sends and no recorded request contains are leads for parameters. Functions that never ran show which parts of the interface to try next.
+4. **Compare.** Fields that a script sends and no recorded request contains are leads for parameters. Showing which functions never ran, as a hint at what to try next, is not built.
 
 Client-side facts go to the `client` block that a WASMS `document` Interface already has: routes, storage, message listeners, sinks and bundles.
 
@@ -429,7 +429,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 | `browser_*` | Navigate, go back, snapshot, click, type, fill a form, select, press a key, wait. Nine small tools on stable Playwright, each with a `state` argument. |
 | `send_request` | Sends one request as a State: method, URL, headers and body, or the output of `render_request` from `wasms mcp`, with its session values filled in |
 | `crawl` | Visits links as a State within a page limit, without a model |
-| `analyze` | Extracts leads from the collected scripts and responses, or from a given file |
+| `analyze` | Extracts leads from the collected scripts and responses. Files are for the command below only, so the agent cannot name one. |
 | `leads` | Lists, adds and settles leads |
 | `save_capture` | Writes the traffic since the last save to a HAR file and returns its path with a short summary |
 | `check_rules` | Says what the rules would do with a request, without sending it |
@@ -439,7 +439,7 @@ There are no tools for running code in a page, changing cookies or storage, or r
 Extraction also runs without a browser or an agent:
 
 ```bash
-wasms-constructor analyze capture.har --out leads.jsonl
+wasms-constructor analyze capture.har --out leads/
 ```
 
 Results are short. Page, script and response text is returned between randomly named markers and described as data, as `wasms mcp` does. This lowers the risk of planted instructions and does not remove it, so the rules above must hold even when the agent has been misled.
@@ -502,7 +502,14 @@ Building the constructor first is useful for REST applications. For the full loo
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-Before C2, one check is cheap: look for the API items the December runs missed in the scripts of those three applications. If few are there, `analyze` can wait.
+**C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
+
+| Front end | Requests written plainly in the bundle | Found with method and path |
+| --- | --- | --- |
+| Flowise | 225 | 222 |
+| n8n | 529 | 517 |
+
+The count of plain requests comes from a text search, so it leaves out what only following the code can find. On Verdaccio 6.11.6, run locally with no packages in it, a crawl saw 1 API request and `analyze` found 13 and 10 client-side routes. The December measurement is still worth doing, since these front ends were also used to tune the extractor.
 
 ## Risks
 

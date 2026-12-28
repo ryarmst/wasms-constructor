@@ -98,7 +98,7 @@ export class WebSocketRelay {
         turn = turn.then(async () => {
           const message = classifyMessage(data, isBinary);
           const d = policy.decide("MESSAGE", url, message);
-          const why = d.action !== "allow" ? reason(d) : await policy.spend(message);
+          const why = state.readOnly && !message.kinds.has("read") ? "the State is read-only during a crawl" : d.action !== "allow" ? reason(d) : await policy.spend(message);
           if (why) return policy.refuse({ id: randomUUID(), state: state.name, method: "MESSAGE", url: url.href, rule: why }, "target");
           record("client", data, isBinary, d.rule);
           if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary: isBinary });

@@ -43,6 +43,8 @@ const State = z
     loginRequests: regex.optional(),
     fields: z.strictObject({ username: z.string().optional(), password: z.string().optional(), submit: z.string().optional(), code: z.string().optional() }).default({}),
     code: Code.optional(),
+    /** Requests that renew a session, which are let through while a crawl keeps the State read-only. */
+    refreshRequests: regex.default("/(refresh|refresh[-_]?token|token/refresh|oauth/token|renew)(/|$)"),
     /** static: the header the secret's value is sent in. */
     header: z.string().default("Authorization"),
   })

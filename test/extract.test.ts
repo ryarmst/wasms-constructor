@@ -24,6 +24,8 @@ describe("requests", () => {
     ["a class", "class Api { constructor(b) { this.base = b } req(p, o) { return fetch(this.base + p, o) } users() { return this.req('/users') } drop(i) { return this.req('/users/' + i, { method: 'DELETE' }) } } const a = new Api('/v1'); a.users(); a.drop(3)", ["DELETE ...{}/users/{}", "GET ...{}/users"]],
     ["an old class", "var API = function () { function A() {} return createClass(A, [{ key: 'request', value: function (u) { var m = arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : 'GET'; return fetch(u, spread({ method: m }, {})) } }]), A }(); new API().request('/api/packages'); new API().request('/api/login', 'POST')", ["GET /api/packages", "POST /api/login"]],
     ["a path built in steps", "let p = '/api/files'; p = p + '?q=' + q; p += '&page=' + n; fetch(p)", ["GET /api/files ?q,page"]],
+    ["enums", "var P = function (e) { return e.A = '/x/a', e }({}); var Q; (function (e) { e.B = '/x/b' })(Q || (Q = {})); fetch(P.A); fetch(Q.B)", ["GET /x/a", "GET /x/b"]],
+    ["a key that a library hands on", "const go = (u, m) => fetch(u, { method: m }); function useSend(b, p, m) { return useSWRMutation(`${b}${p}`, (k, { arg }) => go(k, m)) } useSend('/v1', '/login', 'POST'); useSWR(['/v1/me', t], ([u, x]) => go(u, 'GET')); on('click', (e) => go(e, 'GET'))", ["GET /v1/me", "POST /v1/login"]],
     ["form data", "const f = new FormData(); f.append('file', x); f.append('name', y); fetch('/api/up', { method: 'POST', body: f })", ["POST /api/up {file,name}"]],
   ])("%s", (_, source, expected) => {
     const got = calls(one(source));

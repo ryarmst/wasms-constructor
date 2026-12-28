@@ -3,14 +3,17 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
+import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { launch, StateBrowser, type StorageState } from "./browser.js";
 import { classify } from "./classify.js";
 import { duration, type Config, type Secret } from "./config.js";
 import { Dialer, type Lookup } from "./dialer.js";
+import { generalise, Leads, type Lead } from "./leads.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
 import { Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
-import { Recorder } from "./recorder.js";
+import { isScript, Recorder, typeOf } from "./recorder.js";
+import { readHtml } from "./responses.js";
 import { signInWithForm } from "./signin.js";
 import { StateSession } from "./state.js";
 
@@ -27,22 +30,48 @@ export interface DirectRequest {
   url: string;
   headers?: Record<string, string>;
   body?: string;
+  /** The lead that this request tries. */
+  lead?: string;
+}
+
+export type Sent = { status: number; headers: Record<string, string>; body: Buffer; note?: string } | { refused: string };
+
+interface Frontier {
+  queue: string[];
+  seen: Set<string>;
+  /** How many pages of a kind were opened. */
+  opened: Map<string, number>;
+}
+
+export interface Crawled {
+  pages: Array<{ url: string; status: number; title: string }>;
+  waiting: number;
+  notOpened: Array<{ url: string; why: string }>;
+  requests: string[];
 }
 
 interface Runtime {
   session: StateSession;
   proxy: StateProxy;
   browser?: Promise<StateBrowser>;
+  frontier?: Frontier;
 }
 
 /** Headers of a direct request that belong to the constructor, the connection or the session. */
 const NOT_YOURS = /^(host|content-length|connection|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|x-wasms-constructor-.*)$/i;
 const READY = 10 * 60_000;
+/** Below the time after which MCP clients give up. */
+const ANSWER_WITHIN = 40_000;
+const PER_PATTERN = 3;
+const FETCH_SCRIPTS = 60;
 
 export class Constructor {
   readonly recorder: Recorder;
   readonly policy: Policy;
   readonly people: PersonRequests;
+  readonly leads: Leads;
+  private analysis?: Promise<Analysis>;
+  lastAnalysis?: Analysis | { error: string };
   readonly tokens: { agent: string; operator: string };
   private readonly states = new Map<string, Runtime>();
   private readonly channels = new Map<string, Promise<void>>();
@@ -57,6 +86,12 @@ export class Constructor {
   ) {
     this.recorder = new Recorder(folder);
     this.policy = new Policy(config, this.recorder);
+    this.leads = new Leads(folder);
+    this.recorder.onExchange = (e) => {
+      if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state, method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: factsOf(e).operations });
+    };
+    // A limit or a crawl refuses for the moment, and says nothing about the request.
+    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only)/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.dialer = new Dialer(
       (host, port) => this.policy.reach(host, port),
@@ -160,14 +195,15 @@ export class Constructor {
 
   // ---- Direct requests ----
 
-  async send(request: DirectRequest): Promise<{ status: number; headers: Record<string, string>; body: Buffer } | { refused: string }> {
+  async send(request: DirectRequest): Promise<Sent> {
     const runtime = this.runtime(request.state);
     const { session, proxy } = runtime;
     const url = new URL(request.url, this.config.targets[0]);
     if (!this.policy.isTarget(url)) return { refused: `${url.origin} is not a target. Direct requests go to targets only.` };
     const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([name]) => !NOT_YOURS.test(name)));
     const named = Object.keys(headers).some((h) => h.toLowerCase() === "authorization");
-    return session.use("send_request", async () => {
+    const lead = request.lead ? this.leads.get(request.lead) : undefined;
+    return session.use(lead ? `send_request for lead ${lead.id}` : "send_request", async () => {
       const { context } = await this.browserOf(runtime);
       const cookies = async () => JSON.stringify(await context.cookies(url.href));
       const once = async () => {
@@ -194,8 +230,182 @@ export class Constructor {
       // A request from the page may have replaced the session while this one was on its way.
       const isRead = classify({ method: request.method, url, headers, body: Buffer.from(request.body ?? "") }).kinds.has("read");
       if ("status" in result && result.status === 401 && isRead && !named && used !== `${session.tokens.get(url.origin)} ${await cookies()}`) return (await once()).result;
+      if (lead && isRead && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
       return result;
     });
+  }
+
+  /** A 401 or 403 shows that a route exists only if a path that cannot exist gets another answer. */
+  private async compareWithMadeUp(runtime: Runtime, lead: Lead, url: URL, status: number, headers: Record<string, string>): Promise<string> {
+    const segments = url.pathname.split("/");
+    const template = lead.url.replace(/^https?:\/\/[^/]*/, "").split("/");
+    // The last fixed part of the path. An unknown beginning makes the template shorter than the path.
+    const fixed = template.findLastIndex((s) => s && !s.includes("{"));
+    const at = fixed < 0 ? -1 : fixed + segments.length - template.length;
+    if (at < 0) return "";
+    segments[at] = `no-such-${randomBytes(4).toString("hex")}`;
+    runtime.session.how = `made-up path for lead ${lead.id}`;
+    const other = await this.fetchDirect(runtime, new URL(segments.join("/"), url).href, headers);
+    if ("refused" in other) return "";
+    if (other.status === status) return `A made-up path beside it also gets ${status}, so this does not show that the route exists.`;
+    this.leads.settle(lead.id, "confirmed", "a made-up path", `${status} for ${runtime.session.name}, and ${other.status} for a made-up path beside it`);
+    return `A made-up path beside it gets ${other.status}, so the route exists. The lead is confirmed.`;
+  }
+
+  /** One plain GET through the State's proxy. */
+  private async fetchDirect(runtime: Runtime, url: string, headers: Record<string, string> = {}, script = false): Promise<Sent> {
+    const { context } = await this.browserOf(runtime);
+    const call = runtime.proxy.expect(script);
+    try {
+      const token = this.policy.isTarget(new URL(url)) ? runtime.session.tokens.get(new URL(url).origin) : undefined;
+      const response = await context.request.fetch(url, { headers: { ...(token ? { authorization: token } : {}), ...headers, [CALL_HEADER]: call.id }, maxRedirects: 0, timeout: 20_000 });
+      const result = { status: response.status(), headers: response.headers(), body: await response.body() };
+      await response.dispose();
+      const { refused } = call.outcome();
+      return refused ? { refused } : result;
+    } finally {
+      call.outcome();
+    }
+  }
+
+  // ---- Crawling ----
+
+  /** Follows links as a State. Opens pages only: no button is clicked and no form is sent. Goes on where the last call stopped. */
+  async crawl(state: string, maxPages: number, start?: string): Promise<Crawled> {
+    const runtime = this.runtime(state);
+    const { session } = runtime;
+    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), opened: new Map() });
+    const notOpened: Crawled["notOpened"] = [];
+    const add = (address: string) => {
+      const url = new URL(address, this.config.targets[0]);
+      url.hash = "";
+      if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, "")))) return;
+      frontier.seen.add(url.href);
+      if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
+      const { action, rule } = this.checkRules("GET", url.href, {}, "");
+      if (action !== "allow") {
+        notOpened.push({ url: url.href, why: rule });
+        this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
+        return;
+      }
+      frontier.queue.push(url.href);
+    };
+    return session.use("crawl", async () => {
+      session.readOnly = true;
+      const since = Date.now();
+      const pages: Crawled["pages"] = [];
+      try {
+        const page = await (await this.browserOf(runtime)).page();
+        if (start || !frontier.seen.size) add(start ?? "/");
+        for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url);
+        while (frontier.queue.length && pages.length < maxPages && Date.now() - since < ANSWER_WITHIN - 8000) {
+          const url = frontier.queue.shift()!;
+          const { origin, pathname, searchParams } = new URL(url);
+          const kind = `${origin}${generalise(pathname)}?${[...searchParams.keys()].sort()}`;
+          const opened = frontier.opened.get(kind) ?? 0;
+          if (opened >= PER_PATTERN) continue;
+          frontier.opened.set(kind, opened + 1);
+          try {
+            const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
+            await this.settle(session.name);
+            pages.push({ url: page.url(), status: response?.status() ?? 0, title: await page.title() });
+            for (const frame of page.frames()) if (/^https?:/.test(frame.url())) for (const link of readHtml(await frame.content(), frame.url()).links) add(link);
+          } catch (err) {
+            // A download ends a navigation with an error, and was recorded all the same.
+            notOpened.push({ url, why: (err as Error).message.split("\n")[0]!.slice(0, 200) });
+          }
+        }
+        // Whatever the last page still has to send goes out now, while writes are held back.
+        await page.goto("about:blank").catch(() => {});
+      } finally {
+        session.readOnly = false;
+      }
+      const requests = [...new Set(this.recorder.recent.filter((r) => r.state === session.name && r.at >= since && !r.isPage).map((r) => r.line))];
+      return { pages, waiting: frontier.queue.length, notOpened, requests };
+    });
+  }
+
+  // ---- Analysis ----
+
+  /** Reads all scripts and traffic for leads. Resolves with undefined when it takes longer than a client waits. */
+  async analyze(state: string): Promise<Analysis | undefined> {
+    const runtime = this.runtime(state);
+    this.analysis ??= this.runAnalysis(runtime)
+      .then(
+        (a) => (this.lastAnalysis = a),
+        (err: Error) => {
+          this.lastAnalysis = { error: err.message };
+          throw err;
+        },
+      )
+      .finally(() => {
+        delete this.analysis;
+        this.people.changed();
+      });
+    const running = this.analysis;
+    running.catch(() => {});
+    let timer!: NodeJS.Timeout;
+    return Promise.race([running, new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), ANSWER_WITHIN)))]).finally(() => clearTimeout(timer));
+  }
+
+  get analyzing() {
+    return Boolean(this.analysis);
+  }
+
+  private async runAnalysis(runtime: Runtime): Promise<Analysis> {
+    const { session } = runtime;
+    let result = await this.readAll();
+    // Scripts that are named and were not loaded, such as an administrator's. They can name more.
+    const tried = new Set<string>();
+    for (let round = 0; round < 2; round++) {
+      const next = result.notLoaded.filter((u) => !tried.has(u) && (this.policy.isTarget(new URL(u)) || this.policy.group(new URL(u), "GET", "script", false) === "asset")).slice(0, FETCH_SCRIPTS - tried.size);
+      if (!next.length) break;
+      let found = 0;
+      await session.use("analyze", async () => {
+        for (const url of next) {
+          tried.add(url);
+          const r = await this.fetchDirect(runtime, url, {}, true).catch(() => undefined);
+          if (r && "status" in r && r.status === 200 && isScript(r.headers["content-type"] ?? "")) found++;
+        }
+      });
+      await this.fetchMaps(runtime);
+      if (!found) break;
+      const { added } = result;
+      result = await this.readAll();
+      result.added += added;
+    }
+    if (!tried.size && (await this.fetchMaps(runtime))) result = { ...(await this.readAll()), added: result.added };
+    writeFileSync(join(this.folder, "client.json"), JSON.stringify({ client: result.client, hosts: result.hosts, secrets: result.secrets, unresolved: result.unresolved, notLoaded: result.notLoaded, skipped: result.skipped }, null, 2), { mode: 0o600 });
+    return result;
+  }
+
+  /** Source maps, as text. The names in them are never used as paths. */
+  private async fetchMaps(runtime: Runtime): Promise<number> {
+    let fetched = 0;
+    for (const { url, hash } of this.recorder.scriptIndex()) {
+      const file = this.recorder.scriptFile(hash, "map");
+      if (existsSync(file) || fetched >= FETCH_SCRIPTS) continue;
+      const source = readFileSync(this.recorder.scriptFile(hash, "js"), "utf8");
+      const named = /\/\/[#@] ?sourceMappingURL=(\S+)\s*$/.exec(source.slice(-2_000_000))?.[1];
+      let text = "";
+      if (named?.startsWith("data:")) text = Buffer.from(named.slice(named.indexOf(",") + 1), "base64").toString("utf8");
+      else if (named && URL.canParse(named, url)) {
+        const r = await runtime.session.use("analyze", () => this.fetchDirect(runtime, new URL(named, url).href, {}, true)).catch(() => undefined);
+        if (r && "status" in r && r.status === 200) text = r.body.toString("utf8");
+      }
+      // An empty file says that there is none, so that it is not asked for again.
+      writeFileSync(file, text, { mode: 0o600 });
+      if (text) fetched++;
+    }
+    return fetched;
+  }
+
+  private readAll(): Promise<Analysis> {
+    const scripts = this.recorder.scriptIndex().map((s): KnownScript => {
+      const map = this.recorder.scriptFile(s.hash, "map");
+      return { url: s.url, states: s.states, source: readFileSync(this.recorder.scriptFile(s.hash, "js"), "utf8"), ...(existsSync(map) ? { map: readFileSync(map, "utf8") } : {}) };
+    });
+    return analyze({ scripts, exchanges: this.recorder.exchanges(), origin: this.config.targets[0]!, isTarget: (u) => this.policy.isTarget(u), leads: this.leads });
   }
 
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {
