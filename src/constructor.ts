@@ -85,6 +85,8 @@ type Ask = (kind: PersonRequest["kind"], host: string, question: string, validFo
 
 /** Headers of a direct request that belong to the constructor, the connection or the session. */
 const NOT_YOURS = /^(host|content-length|connection|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|x-wasms-constructor-.*)$/i;
+/** An address that ends a session when it is opened, such as /logout, /auth/sign-off or /userLogOut. Not /catalog-out. */
+const SIGN_OUT = /((?<![A-Za-z])([Ll]og|[Ss]ign|LOG|SIGN)|(?<=[a-z])(Log|Sign))[-_]?([Oo]ut|[Oo]ff|OUT|OFF)(?![a-z])/;
 const READY = 10 * 60_000;
 /** How long a person has for a sign-in in the window. */
 const SIGN_IN = 20 * 60_000;
@@ -445,7 +447,7 @@ export class Constructor {
     const { session } = runtime;
     const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), opened: new Map() });
     const notOpened: Crawled["notOpened"] = [];
-    const add = (address: string) => {
+    const add = (address: string, onlyInScripts = false) => {
       const url = withoutAnchor(new URL(address, this.origin));
       const route = routeOf(url);
       if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
@@ -459,6 +461,8 @@ export class Constructor {
         this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
         return;
       }
+      // Scripts name the address that ends the session more often than any other.
+      if (onlyInScripts && SIGN_OUT.test(decode(url.pathname + url.search + url.hash))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
       frontier.queue.push(url.href);
     };
     return session.use("crawl", async () => {
@@ -468,7 +472,7 @@ export class Constructor {
       try {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
-        for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url);
+        for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
         while (frontier.queue.length && pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
           const url = frontier.queue.shift()!;
           const next = new URL(url);

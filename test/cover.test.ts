@@ -26,9 +26,16 @@ const PAGES: Record<string, [number, string, string]> = {
     call("GET", "/cart"); call("POST", "/visits", { page: 1 });
     window.checkout = (c) => call("POST", "/checkout", { items: c, coupon: c.code });
     window.report = () => call("GET", "/reports/sales");
+    window.profile = () => { location.href = "/profile" };
+    window.leave = () => location.assign("/auth/sign-off");
+    window.end = () => location.assign("/logout/all");
+    window.list = () => window.open("/catalog-out");
+    window.attach = () => new FileUploader({ url: "/rest/attachments", paramName: "doc" });
     if (window.isAdmin) import("./admin.js");`],
   "/admin.js": [200, JS, `${admin.find((f) => f.path.endsWith(".js"))!.text}\n//# sourceMappingURL=admin.js.map`],
   "/admin.js.map": [200, JSON_, admin.find((f) => f.path.endsWith(".map"))!.text],
+  "/profile": [200, HTML, html(`<a href="/profile/keys">Keys</a>`)],
+  "/profile/keys": [200, HTML, html("keys")],
   "/about": [200, HTML, html(`<a href="/shop">Shop</a>`)],
   "/rest/cart": [200, JSON_, `{"items":[],"next":"/rest/cart/recommended"}`],
   "/rest/reports/sales": [403, JSON_, "{}"],
@@ -90,6 +97,23 @@ describe("the tools", () => {
     expect(lead("/rest/cart/recommended")).toMatchObject({ kind: "path" });
     expect(c.leads.all.find((l) => l.kind === "fields")).toMatchObject({ url: `${app.origin}/rest/visits`, body: ["page"] });
     expect(JSON.parse(readFileSync(join(c.folder, "client.json"), "utf8")).client.bundles.map((b: { url: string }) => b.url)).toContain(`${app.origin}/admin.js`);
+  });
+
+  it("opens the pages that only a script opens, and leaves what may end the session", async () => {
+    expect(lead("/profile")).toMatchObject({ kind: "page", status: "open", note: "opened by a script" });
+    expect(lead("/rest/attachments")).toMatchObject({ kind: "request", method: "POST", body: ["doc"], note: expect.stringContaining("sends a file") });
+    // An answer that settles nothing changes the note of the lead, and not where it came from.
+    c.leads.observe({ id: "1", state: "Anonymous", method: "GET", url: `${app.origin}/auth/sign-off`, status: 302, type: "text/html", operations: [] });
+    const text = await call("crawl", { state: "Anonymous" });
+    expect(text).toMatch(/\/auth\/sign-off: it looks like a sign-out/);
+    // A rule comes first, and says so.
+    expect(text).toMatch(/\/logout\/all: keep sessions alive/);
+    expect(lead("/logout/all").status).toBe("blocked");
+    expect(hit("/catalog-out")).toEqual(["GET"]);
+    expect(await call("crawl", { state: "Anonymous" })).not.toContain("sign-off");
+    expect([hit("/profile"), hit("/profile/keys"), hit("/auth/sign-off")]).toEqual([["GET"], ["GET"], []]);
+    expect(lead("/profile").status).toBe("confirmed");
+    expect(lead("/auth/sign-off").status).toBe("open");
   });
 
   it("lists leads and says which ones a rule would refuse", async () => {

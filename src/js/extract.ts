@@ -31,6 +31,8 @@ export interface Call {
   /** The body holds more than `body` says. */
   bodyOpen?: true;
   headers: string[];
+  /** It sends a file. */
+  upload?: true;
   at: Position[];
 }
 export interface Unresolved {
@@ -43,6 +45,8 @@ export interface Extracted {
   operations: Array<Operation & { at: Position }>;
   /** Strings that look like paths and that no call uses. */
   paths: Array<{ path: string; at: Position }>;
+  /** Addresses that a script sends the browser to, such as `location.href = "/profile"`. */
+  pages: Array<{ url: string; query: string[]; at: Position }>;
   hosts: Array<{ host: string; at: Position }>;
   routes: Array<{ path: string; at: Position }>;
   storage: Array<{ area: string; key: string; at: Position }>;
@@ -61,6 +65,14 @@ const MAX_EXPANSIONS = 4000;
 /** What a client for requests is usually called. */
 const CLIENT = /^(axios|http|api|client|request|ajax)$/i;
 const VERBS = new Set(["get", "post", "put", "patch", "delete", "del", "head", "options", "getJSON"]);
+/** Settings that only a component for uploads has, and where it keeps the address and the name of the file's field. */
+const UPLOADS = ["allowedMimeType", "allowedFileType", "itemAlias", "autoUpload", "autoProcessQueue", "uploadMultiple", "acceptedFiles", "acceptedFileTypes", "maxFileSize", "maxFilesize", "max_file_size", "maxFiles", "paramName", "fieldName", "fileParameterName", "file_data_name", "simultaneousUploads", "chunkSize", "chunk_size", "retryDelays", "multipart", "multipart_params", "beforeUpload", "showUploadList", "encType"];
+const UPLOADER = /upload|dropzone|resumable/i;
+const UPLOAD_ADDRESS = ["url", "endpoint", "uploadUrl", "uploadURL", "target", "action"];
+const UPLOAD_FIELD = ["itemAlias", "paramName", "fieldName", "fileParameterName", "file_data_name"];
+/** What holds `location`. A build keeps these names, as they are the browser's own. */
+const WINDOW = /^_?(window|self|globalThis|global|top|parent|document|defaultView|opener)$/;
+const SERVED_PAGE = /^[\w-]+(\/[\w-]+)*\.(php|aspx?|jspx?|html?|do|action|cgi)$/i;
 const HTTP = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)$/;
 const CLIENT_OPTIONS = new Set(["params", "headers", "searchParams", "json", "body", "data", "signal", "timeout", "responseType", "withCredentials", "query", "method", "url", "baseURL", "transformResponse", "cache", "credentials", "onUploadProgress"]);
 const SECRETS: Array<[string, RegExp]> = [
@@ -83,11 +95,22 @@ export function textOf(text: Text): string {
     .replace(/(\{\w*\}){2,}/g, (gaps) => /\{\w+\}/.exec(gaps)?.[0] ?? "{}");
 }
 
+/**
+ * An address without its fragment. The parts of `location` are empty here, so its own host leaves `///path` or
+ * `https://:/path`, which becomes `/path`. `//cdn.test/x` is another host.
+ */
+const cleaned = (whole: string) =>
+  whole
+    .split("#")[0]!
+    .replace(/^((https?|wss?):)?\/\/(?=[/:]|$):?/, "")
+    .replace(/^\/\/(?=[\w-]+(\.[\w-]+)+(:\d+)?([/?]|$))/, "https://")
+    .replace(/(^|[^:])\/{2,}/g, "$1/");
+
 /** Two templates that differ only in what their gaps are called are one. */
 export const templateKey = (url: string) => url.replace(/\{[^}]*\}/g, "{}");
 
 export function extract(scripts: Script[], within = 20_000): Extracted {
-  const out: Extracted = { calls: [], operations: [], paths: [], hosts: [], routes: [], storage: [], listeners: [], sinks: [], scripts: [], secrets: [], unresolved: [], skipped: [] };
+  const out: Extracted = { calls: [], operations: [], paths: [], pages: [], hosts: [], routes: [], storage: [], listeners: [], sinks: [], scripts: [], secrets: [], unresolved: [], skipped: [] };
   const deadline = Date.now() + within;
   const modules: Module[] = [];
   for (const s of scripts) {
@@ -111,7 +134,8 @@ export function extract(scripts: Script[], within = 20_000): Extracted {
 }
 
 interface Found {
-  kind: Call["kind"];
+  kind: Call["kind"] | "page";
+  upload?: true;
   urls: Text[];
   methods: Text[];
   query: string[];
@@ -148,7 +172,7 @@ class Extraction {
       for (const n of walk(m.root)) {
         this.r.tick();
         if (n.type === "CallExpression" || n.type === "NewExpression") {
-          if (!this.primitive(n)) later.push(n);
+          if (!this.navigation(n) && !this.primitive(n)) later.push(n);
           this.browser(n);
         } else if (n.type === "AssignmentExpression") this.assignment(n);
         else if (n.type === "ImportExpression") this.script(n.source, n);
@@ -158,7 +182,7 @@ class Extraction {
       }
     }
     // Client libraries come second, so that a call that was followed into its wrapper is not counted again.
-    for (const n of later) if (!this.used.has(n)) this.client(n);
+    for (const n of later) if (!this.used.has(n) && !this.upload(n)) this.client(n);
     for (const n of strings) this.string(n);
     this.out.calls = [...this.calls.values()];
   }
@@ -216,6 +240,31 @@ class Extraction {
     return false;
   }
 
+  /** `location.replace(url)`, `location.href = url` and `window.open(url)`: a page that no link leads to. */
+  private navigation(n: Node): boolean {
+    let url: Node | undefined;
+    if (n.type === "AssignmentExpression") {
+      const { left } = n;
+      if (n.operator === "=" && (this.isLocation(left) || (left.type === "MemberExpression" && /^(href|pathname)$/.test(keyName(left) ?? "") && this.isLocation(left.object)))) url = n.right;
+    } else if (n.type === "CallExpression") {
+      const { callee, arguments: args } = n;
+      const name = callee.type === "MemberExpression" ? keyName(callee) : callee.name;
+      if ((name === "replace" || name === "assign") && callee.type === "MemberExpression" && this.isLocation(callee.object)) url = args[0];
+      if (name === "open" && (callee.type === "MemberExpression" ? this.isWindow(callee.object) : !lookup(callee.scope, "open"))) url = args[0];
+    }
+    if (!url) return false;
+    this.expand(n, (env) => this.found("page", env, { url: url! }));
+    return true;
+  }
+
+  private isWindow(node: Node): boolean {
+    return node.type === "Identifier" ? WINDOW.test(node.name) && !lookup(node.scope, node.name) : node.type === "MemberExpression" && WINDOW.test(keyName(node) ?? "");
+  }
+
+  private isLocation(node: Node): boolean {
+    return node.type === "Identifier" ? node.name === "location" && !lookup(node.scope, "location") : node.type === "MemberExpression" && keyName(node) === "location" && this.isWindow(node.object);
+  }
+
   private isFetch(callee: Node): boolean {
     const direct = (c: Node): boolean => (c.type === "Identifier" ? c.name === "fetch" && !lookup(c.scope, "fetch") : c.type === "MemberExpression" && keyName(c) === "fetch" && /^(window|self|globalThis|global)$/.test(c.object.name ?? ""));
     if (direct(callee)) return true;
@@ -235,6 +284,38 @@ class Extraction {
     while (fn.parent && !isFunction(fn)) fn = fn.parent;
     for (const n of walk(fn)) if (n.type === "CallExpression" && n.callee.type === "MemberExpression" && keyName(n.callee) === "send" && n.callee.object.name === open.callee.object.name) return n.arguments[0];
     return undefined;
+  }
+
+  /** A component that sends files, such as `new FileUploader({ url })` or `<Upload action="/files">`. */
+  private upload(n: Node): boolean {
+    const { callee, arguments: args } = n;
+    const isNew = n.type === "NewExpression";
+    const name = nameOf(callee);
+    const named = isNew ? UPLOADER.test(name) : name === "fileupload";
+    // In other calls the settings follow the component, as in `jsx(Upload, { action })`. An object after an address is what a client sends.
+    const isComponent = !isNew && !named && !VERBS.has(name) && (args[0]?.type === "Identifier" || args[0]?.type === "MemberExpression" || args[0]?.value === "form");
+    for (const given of isNew ? args.slice(0, 3) : named ? args.slice(0, 1) : isComponent ? args.slice(1, 2) : []) {
+      let config = given;
+      if (given.type === "Identifier" && n.type === "NewExpression") {
+        this.r.refuel(500);
+        config = this.r.follow(given, new Map()).find((r) => r.node.type === "ObjectExpression")?.node;
+      }
+      if (config?.type !== "ObjectExpression") continue;
+      const values = new Map<string, Node>(config.properties.filter((p: Node) => p.type === "Property").map((p: Node) => [keyName(p) ?? "", p.value]));
+      const url = UPLOAD_ADDRESS.map((k) => values.get(k)).find(Boolean);
+      if (!url || !(named || UPLOADS.some((k) => values.has(k)))) continue;
+      this.r.refuel(3000);
+      this.expand(n, (env) => {
+        const found = this.options(env, url, given, "POST");
+        if (!found) return undefined;
+        const field = UPLOAD_FIELD.map((k) => values.get(k)).find(Boolean);
+        const names = field ? this.r.texts(field, env).map(textOf).filter((t) => t && !t.includes("{")) : [];
+        const methods = found.methods.filter((m) => HTTP.test(textOf(m).toUpperCase()));
+        return { ...found, upload: true, open: true, methods: methods.length ? methods : [["POST"]], body: [...found.body, ...names] };
+      });
+      return true;
+    }
+    return false;
   }
 
   /** axios, jQuery, ky and others: `x.post(url, data)`, `x({ url, method })`. */
@@ -338,7 +419,7 @@ class Extraction {
     return found;
   }
 
-  private found(kind: Call["kind"], env: Env, spec: { url: Node; method?: Node | Ref | string; base?: Text | undefined; body?: Node | Ref | undefined; query?: Ref | undefined; headers?: Ref | undefined }): Found | undefined {
+  private found(kind: Found["kind"], env: Env, spec: { url: Node; method?: Node | Ref | string; base?: Text | undefined; body?: Node | Ref | undefined; query?: Ref | undefined; headers?: Ref | undefined }): Found | undefined {
     const ref = (x: Node | Ref): Ref => (x.node ? (x as Ref) : { node: x, env });
     const needs = new Set<Node>();
     let urls = this.r.texts(spec.url, env);
@@ -461,11 +542,30 @@ class Extraction {
     this.report(found, at, node);
   }
 
+  private page(found: Found, at: Node) {
+    for (const u of found.urls) {
+      // `${this.service.hostServer}/ftp/x`: what is named like a host stands for the application's own.
+      const whole = textOf(u).trim().replace(/^\{\w*(host|origin|server|domain|baseurl)\w*\}(?=\/[A-Za-z])/i, "");
+      // `javascript:`, `mailto:` and the like. An address whose beginning is not known says too little.
+      if (/^(?!https?:)[a-z][\w+.-]*:/i.test(whole) || /^[{#?]/.test(whole)) continue;
+      const [, route = ""] = whole.split(/#(.*)/s);
+      const [address = "", search = ""] = cleaned(whole).split(/\?(.*)/s);
+      if (!/^\.?\/|^https?:\/\//.test(address) && !SERVED_PAGE.test(address)) continue;
+      if (STATIC.test(address) && !/\.html?$/i.test(address)) continue;
+      const url = address.replace(/^\.\//, "/") + (/^!?\//.test(route) ? `#${route.split("?")[0]}` : "");
+      if (!/[A-Za-z]/.test(url.replace(/^https?:\/\/[^/]*/, "").replace(/\{[^}]*\}/g, ""))) continue;
+      const query = [...search.matchAll(/(?:^|&)([^=&{}]+)=/g)].map((m) => m[1]!);
+      if (this.once("pages", templateKey(url)) && this.out.pages.length < 500) this.out.pages.push({ url, query, at: this.at(at) });
+    }
+  }
+
   private report(found: Found, at: Node, sink: Node) {
+    const { kind } = found;
+    if (kind === "page") return this.page(found, at);
     for (const u of found.urls) {
       const whole = textOf(u);
       if (/^(blob|data|about|file|(chrome|moz)[\w-]*):/.test(whole) || (/^[^?{]*$/.test(whole) && STATIC.test(whole))) continue;
-      let [address = "", search = ""] = whole.split("#")[0]!.replace(/^(https?|wss?):\/\/(?=[/:]|$):?/, "").replace(/([^:])\/{2,}/g, "$1/").split(/\?(.*)/s);
+      let [address = "", search = ""] = cleaned(whole).split(/\?(.*)/s);
       // Relative to the page, which for an application with a base address of "." is its root.
       if (address.startsWith("./")) address = address.slice(1);
       const path = address.replace(/^(https?|wss?):\/\/[^/]*/, "");
@@ -481,12 +581,13 @@ class Extraction {
       for (const m of methods.length ? methods : ["GET"]) {
         const method = HTTP.test(m) ? m : undefined;
         const key = `${found.kind} ${method} ${templateKey(url)}`;
-        const call: Call = this.calls.get(key) ?? { kind: found.kind, ...(method ? { method } : {}), url, ...(base ? { baseUnknown: true as const } : {}), query: [], body: [], headers: [], at: [] };
+        const call: Call = this.calls.get(key) ?? { kind, ...(method ? { method } : {}), url, ...(base ? { baseUnknown: true as const } : {}), query: [], body: [], headers: [], at: [] };
         const merge = (a: string[], b: string[]) => [...new Set([...a, ...b])].slice(0, 60);
         call.query = merge(call.query, query);
         call.body = merge(call.body, found.body);
         call.headers = merge(call.headers, found.headers);
         if (found.open) call.bodyOpen = true;
+        if (found.upload) call.upload = true;
         if (call.at.length < 3) call.at.push(this.at(at));
         this.calls.set(key, call);
       }
@@ -557,6 +658,7 @@ class Extraction {
   }
 
   private assignment(n: Node) {
+    if (this.navigation(n)) return;
     const { left, right } = n;
     if (left.type !== "MemberExpression") return;
     const name = keyName(left);
@@ -618,6 +720,7 @@ class Extraction {
           this.callParts.add(`/${segments.slice(0, i + 1).join("/")}`);
         }
       }
+      for (const p of this.out.pages) this.callParts.add(templateKey(p.url).replace(/\/$/, ""));
     }
     return this.callParts;
   }
