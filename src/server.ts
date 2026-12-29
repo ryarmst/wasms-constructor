@@ -58,7 +58,7 @@ function describeScope(c: Constructor): string[] {
   const { exclusions } = c.policy.scope;
   const shown = exclusions.slice(0, 30).map((e) => `  ${[e.method, e.path ?? e.url, e.operation && `operation ${e.operation}`].filter(Boolean).join(" ")}: ${e.reason}`);
   return [
-    `Targets: ${targets.map((t) => (t.paths ? `${t.origin} (only ${t.paths.join(", ")})` : t.origin)).join(", ")}`,
+    `Targets: ${targets.map((t) => (t.paths ? `${t.origin} (only ${t.paths.join(", ")})` : t.origin)).join(", ")}${targets.some((t) => t.public) ? ". They are real applications on the internet: send no more than you need" : ""}`,
     ...(until ? [`The engagement ends at ${until}. Nothing is sent after that.`] : []),
     ...(shown.length ? ["Excluded, whatever the rules say:", ...shown, ...(exclusions.length > shown.length ? [`  and ${exclusions.length - shown.length} more`] : [])] : []),
   ];
@@ -112,7 +112,7 @@ export function createServer(c: Constructor): McpServer {
         const { finished, open } = c.recorder.unsaved(s.name);
         lines.push(`  ${s.name}: owner ${s.owner}, ${s.config.signIn ? `session ${s.session}${s.detail ? ` (${s.detail})` : ""}` : "no sign-in"}, ${finished} exchanges not saved${open ? `, ${open} open` : ""}`);
       }
-      lines.push("", `Used: ${used.total} of ${limits.total} requests, ${used.writes} of ${limits.writes} writes, at most ${limits.perMinute} a minute`);
+      lines.push("", `Used: ${used.total} of ${limits.total} requests, ${used.writes} of ${limits.writes} writes, at most ${limits.perSecond} a second and ${limits.perMinute} a minute`, `Not counted: ${used.files} files that pages loaded, and ${used.cached} taken from the cache instead`);
       const requests = c.people.all.slice(-10);
       if (requests.length) lines.push("", "Person requests:", ...requests.map((r) => `  ${r.id} ${r.kind} for ${r.state}: ${r.status}${r.status === "open" ? `, expires in ${Math.max(0, Math.round((r.expires - Date.now()) / 1000))} s` : ""}`));
       const counts = Map.groupBy(c.leads.all, (l) => l.status);

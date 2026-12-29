@@ -92,7 +92,12 @@ export const Exclusion = z
 
 const Scope = z.strictObject({
   /** `paths` are matched from the first character on. Without them the whole origin is in scope. */
-  targets: z.array(z.strictObject({ origin, paths: z.array(regex).min(1).optional() })).min(1),
+  targets: z.array(z.strictObject({
+    origin,
+    paths: z.array(regex).min(1).optional(),
+    /** It is on the internet. Without this a target has to have a local address, and with it a public one. */
+    public: z.boolean().default(false),
+  })).min(1),
   exclude: z.array(Exclusion).default([]),
   signIn: z.array(hostname).default([]),
   /** Sign-in hosts on this machine or in a private network. Those under signIn have to have a public address. */
@@ -119,6 +124,18 @@ const Agent = z.strictObject({
   localHosts: z.array(hostPort).default([]),
 });
 
+/** How the application can tell whose requests these are, as many programs ask for. Added to every request to a target. */
+const Identify = z.strictObject({
+  headers: z
+    .record(
+      z.string().regex(/^[a-z0-9-]+$/i, "use a header name").refine((h) => !/^(cookie|authorization|user-agent|host|origin|referer|content-.*|transfer-encoding|connection|upgrade|proxy-.*|sec-.*)$/i.test(h), "this header has a meaning of its own; for the user agent there is `userAgent`"),
+      z.string().regex(/^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/, "use plain characters"),
+    )
+    .default({}),
+  /** Comes after the browser's own. */
+  userAgent: z.string().regex(/^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/, "use plain characters").optional(),
+});
+
 const Config = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),
   scope: Scope,
@@ -130,12 +147,18 @@ const Config = z.strictObject({
   unattended: z.enum(["continue", "pause"]).default("continue"),
   limits: z
     .strictObject({
-      perMinute: z.number().int().positive().default(120),
+      perSecond: z.number().int().positive().default(20),
+      /** For the files of a page, which count against nothing else. Without it nothing slows them down. */
+      filesPerSecond: z.number().int().positive().optional(),
+      perMinute: z.number().int().positive().default(600),
       total: z.number().int().positive().default(5000),
       writes: z.number().int().nonnegative().default(300),
       codes: z.number().int().nonnegative().default(5),
     })
     .prefault({}),
+  identify: Identify.prefault({}),
+  /** Static files that a State has received are not requested again. */
+  cache: z.boolean().default(true),
   agent: Agent.optional(),
   states: z.array(State).min(1).refine((s) => new Set(s.map((x) => x.name.toLowerCase())).size === s.length, "State names must differ"),
 }).superRefine((c, ctx) => {

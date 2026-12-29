@@ -312,6 +312,16 @@ The proxy recognises an asset request by `Sec-Fetch-Dest`, which a page cannot f
 
 A page can put data into the address of an image, so an unlisted asset host is a way out for data. Local test applications allow unlisted hosts. Elsewhere, with `unlistedAssets: ask`, the first page load lists the hosts it wanted and the person accepts them on one card.
 
+A target has a local address, or it says `public: true` and has a public one. The dialer refuses the other kind for each, so a name cannot lead from the internet into the tester's network, or the other way round.
+
+### Limits and the cache
+
+The limits are for what the application has to work on: pages, calls and messages. Scripts, styles, fonts and images that a page loads as a part of itself are recognised by `Sec-Fetch-Dest`, or on plain HTTP by their file name, and do not count. A page can ask for any read of a target in this way, for example with an image. The rules still hold for it. `filesPerSecond` slows these files down for programs that limit every request, and is off by default.
+
+The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
+
+A request can wait for a limit. The lent session, the pause, the end of the engagement and the read-only crawl are therefore checked again at the moment it is sent.
+
 ### Rules
 
 For requests inside the scope, the first matching rule wins:
@@ -345,7 +355,7 @@ rules:
     match: { kind: read }
     then: allow
 
-limits: { perMinute: 120, total: 5000, writes: 300, codes: 5 }
+limits: { perSecond: 20, perMinute: 600, total: 5000, writes: 300, codes: 5 }
 
 states:
   - { name: Anonymous }
@@ -363,12 +373,13 @@ states:
 - By operation for GraphQL, using a parser: a query is a read even though it is a `POST`, and a mutation is a write. Every operation in a batch counts, and the strictest result applies. Queries sent in a `GET` are parsed the same way.
 - SOAP and JSON-RPC calls are writes unless a rule names the operation as a read.
 - Each WebSocket message the client sends is classified like a request body.
+- Socket.IO is read on its usual path only: connecting, pings and joining are reads, and an event is a write with the name of the event as its operation. Refusing those packets made pages reconnect again and again.
 - A body is parsed by its content as well as its `Content-Type`, since some servers accept JSON sent as `text/plain`.
 - A request is **opaque** when the rules cannot tell what it does: a body that does not parse or exceeds the size limit, a persisted GraphQL query sent only as a hash, or a binary message. It has its own kind so that `other writes: allow` does not let it through.
 - `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects.
 - The model's `safety` value can make a request stricter and never more permissive, since the agent writes the model.
 
-**During a crawl** the State is read-only. The one exception is its token refresh request, because refusing that would end the session.
+**During a crawl** the State is read-only. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
 
 Cloud metadata addresses are always refused, including their IPv6-mapped forms. Private addresses are refused unless they are listed as targets or under `localSignIn`, and those hosts are refused at any other address. Event streams and large downloads pass through without being buffered, and only their beginning is kept.
 
@@ -701,7 +712,7 @@ Steps 1 and 2 come first because the later ones build on the configuration. The 
 
 C1 comes before the web page because it answers the main question soonest: whether these tools produce better models than an agent with a browser and scripts. C4 and C5 do not depend on each other. C4 needs the WASMS suggestion queue and L2, and little new code here. It can be tested with suggestions added by hand before the Burp extension exists.
 
-**C3 on 2026-12-28:** all six steps are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts`, `test/loans.test.ts`, `test/window.test.ts` and `test/container.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. The person's window was tested with a small stand-in for an identity provider, on a virtual display, and not with a real one. The container was tested with Docker on Linux, and with Claude Code in it against a stand-in for the model's API. The provider that the Orchestrator will use is not started. Targets with public addresses are still refused. Allowing them is a decision of its own.
+**C3 on 2026-12-28:** all six steps are built. `test/scope.test.ts`, `test/secrets.test.ts`, `test/approvals.test.ts`, `test/operator.test.ts`, `test/loans.test.ts`, `test/window.test.ts` and `test/container.test.ts` are their tests. Lending was tested with a stand-in, not with the engine itself. The person's window was tested with a small stand-in for an identity provider, on a virtual display, and not with a real one. The container was tested with Docker on Linux, and with Claude Code in it against a stand-in for the model's API. The provider that the Orchestrator will use is not started. Targets with public addresses are possible since 2026-12-29, but none was tried.
 
 **C2 on 2026-12-28:** `crawl`, `analyze`, `leads` and the agent guide are built. Neither half of the exit test is done: computed sign-in waits for the `@wasms` packages, and the three December applications were not available. `analyze` was measured on published front ends instead:
 
@@ -734,12 +745,28 @@ The count of plain requests comes from a text search, so it leaves out what only
 ## Decisions needed
 
 1. **How many target applications use SSO or CAPTCHA, and where will the person be when signing in?** If most do, the person's window moves ahead of lending in C3. At a machine with a display, a normal window is enough. Working on a remote server needs the streamed view, which is more work and excludes passkeys, or the browser extension. *Recommended: build the window first, and for servers build the browser extension before the streamed view.* [#18](https://github.com/ryarmst/The-Orchestrator/issues/18) records an answer (2026-12-28): many do, the person signs in at the display of the machine that runs the constructor, and passkeys are left out for now. Lending was built first all the same, and the window after it.
-2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.*
+2. **What should writes do by default?** *Recommended: allow on local test applications, ask everywhere else.* On 2026-12-29 this stayed a matter of the rules in the engagement, for public targets too.
 3. **Should unlisted asset hosts be allowed outside test applications?** *Recommended: ask once per host after the first page load.* The previous version allowed them, which gives an injected page a way to send data out.
 4. **How should this repository get the `@wasms` packages?** *Recommended: publish `core` and `materialize` to npm now.* Computed sign-in waits for them, and the Orchestrator needs them too if it is written in TypeScript. The plain name `wasms` was not registered on npm on 2026-12-27, and the WASMS README tells people to run `npx wasms`. Outside that repository, the command would run whatever someone publishes there, so register the name now.
 5. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
 ## Changes
+
+### 2026-12-29
+
+From the first trial on a real application (Juice Shop 20.5.0) and the decisions after it.
+
+| Change | Reason |
+| --- | --- |
+| Public targets, with a setting for each target | Bug bounty programs. Writes and the container keep their defaults for them, which was decided on this day. |
+| `identify` | Programs ask researchers to send a header or a user agent |
+| 600 requests a minute and 20 a second in place of 120 a minute. Files of a page do not count and are kept. | One page with many images used up the minute |
+| `sign_in` uses a button that something lies over | A greeting covered it |
+| `sign_in` fails when a rule refused the request of the login form, and names the rule | The page of the refusal has no form, so it passed for a success |
+| Socket.IO is read | Its refused packets held up the login |
+| Routes behind `#` are pages of their own in `crawl` and `leads` | `crawl` opened 2 pages, and leads had addresses that do not exist |
+
+After these changes, `crawl` opened 34 pages of Juice Shop as one user in two calls, and 31 of its 43 routes were confirmed. The run counted 156 requests. It loaded 88 files that did not count, and took 70 from the cache.
 
 ### 2026-12-28
 

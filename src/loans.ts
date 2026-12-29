@@ -321,12 +321,14 @@ export class Loans {
         ...saved.origins.filter((o) => origins.includes(o.origin)).flatMap((o) => o.localStorage.filter((v) => lend.localStorage.includes(v.name)).map((v) => ({ origin: o.origin, area: "local" as const, name: v.name, value: v.value }))),
         ...entry.tabs!,
       ],
-      userAgent: await browser.userAgent(),
+      userAgent: this.host.policy.userAgent(await browser.userAgent()),
       ...(session.signedInAt ? { signedInAt: session.signedInAt } : {}),
       ...(session.checkedAt ? { checkedAt: session.checkedAt } : {}),
       leftOut: leftOut.map((c) => c.name),
     };
     if (!lent.cookies.length && !Object.keys(headers).length && !lent.storage.length) throw new ConfigError(`${loan.state} is signed in, but nothing of its session was found${leftOut.length ? `. Left out, because a sign-in host gets them too: ${lent.leftOut.join(", ")}` : ". If it is in localStorage or a header, name it under lend"}`);
+    // The scan sends its requests itself, so it has to say whose they are as well.
+    for (const origin of origins) if (Object.keys(this.host.policy.config.identify.headers).length) this.host.policy.identifyHeaders((headers[origin] ??= {}));
     // After a crash the agent must not go on with a session that the scan has.
     this.host.unsave(loan.state);
     return lent;
@@ -354,7 +356,9 @@ export class Loans {
         if (!good) ignored.push(name(v));
         return good;
       });
-    const headers = Object.entries(given?.headers ?? {}).flatMap(([origin, own]) => Object.entries(own).map(([name, value]) => ({ origin, name: name.toLowerCase(), value })));
+    // The scan got these from the engagement and not from the session.
+    const own = new Set(Object.keys(this.host.policy.config.identify.headers).map((h) => h.toLowerCase()));
+    const headers = Object.entries(given?.headers ?? {}).flatMap(([origin, all]) => Object.entries(all).map(([name, value]) => ({ origin, name: name.toLowerCase(), value }))).filter((h) => !own.has(h.name));
     return {
       accepted: {
         cookies: only(given?.cookies ?? [], (c) => this.reachesTarget(c.domain) && this.mayLend(session, c), cookieName),

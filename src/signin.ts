@@ -12,6 +12,8 @@ const SUBMIT = 'button[type="submit"], input[type="submit"], button:not([type])'
 const REMEMBER = /remember|trust this|keep me signed in/i;
 
 export interface SignInContext {
+  /** Whether a request for this address was refused during this sign-in. */
+  refused: (url: string) => boolean;
   state: StateSession;
   browser: StateBrowser;
   loginUrl: string;
@@ -42,9 +44,16 @@ async function until<T>(page: Page, within: number, look: () => Promise<T | unde
 
 async function submit(field: Locator, page: Page, selector: string | undefined) {
   const button = selector ? page.locator(selector).first() : field.locator("xpath=ancestor::form[1]").locator(SUBMIT).filter({ visible: true }).first();
-  if (await button.count()) await button.click();
-  else await field.press("Enter");
+  if (!(await button.count())) return void (await field.press("Enter"));
+  await button.click({ timeout: 3000 }).catch(async (err: Error) => {
+    // A cookie notice or a greeting lies over the form. The button works all the same, and closing the notice could agree to something.
+    if (!/intercepts pointer events/.test(err.message)) throw err;
+    await button.dispatchEvent("click");
+  });
 }
+
+/** Whether the page itself is an answer of the proxy, and not only something that it asked for at the same address. */
+const isRefusal = (page: Page) => page.evaluate(() => document.contentType === "application/json" && Boolean(document.body?.textContent?.includes('"refusedBy":"wasms-constructor"')));
 
 async function remember(page: Page) {
   const box = page.getByLabel(REMEMBER).filter({ visible: true }).first();
@@ -52,7 +61,7 @@ async function remember(page: Page) {
 }
 
 /** Fills in a login form. Throws with the reason when it did not work. */
-export async function signInWithForm({ state, browser, loginUrl, secret, typed, code }: SignInContext): Promise<void> {
+export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused }: SignInContext): Promise<void> {
   const config: StateConfig = state.config;
   const { username, password } = secret;
   if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
@@ -81,15 +90,25 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   await submit(second, page, config.fields.submit);
 
   let emptySince = 0;
+  let goneSince = 0;
   const after = await until(page, 15_000, async () => {
+    // The browser shows the refusal as a page, which has no form either.
+    if (refused(page.url()) && (await isRefusal(page))) return "refused";
     if (await codeField()) return "code";
     const form = await passwordField();
-    if (!form) return "in";
+    if (!form) {
+      // Between two pages there is no form either, and the next one may show it again.
+      goneSince ||= Date.now();
+      await page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => {});
+      return Date.now() - goneSince > 500 && !(await passwordField()) ? "in" : undefined;
+    }
+    goneSince = 0;
     // The application showed an empty form again.
     if (await form.inputValue()) emptySince = 0;
     else if (Date.now() - (emptySince ||= Date.now()) > 2000) return "again";
     return undefined;
   });
+  if (after === "refused") throw new Error("a rule or a limit refused the request of the login form");
   if (!after || after === "again") throw new Error("the login form is still there; the user name or password may be wrong, or a rule refused the request");
   if (after === "in") {
     // The form is gone. Wait a little in case the code field is still to come.

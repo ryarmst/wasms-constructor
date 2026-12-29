@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
+import type { StaticCache } from "./cache.js";
 import { classify } from "./classify.js";
 import { bare, outsideOf, PAUSED, type Policy } from "./policy.js";
 import { pathForms } from "./rules.js";
@@ -33,6 +34,8 @@ export class StateProxy {
   private readonly server: Mockttp;
   private readonly calls = new Map<string, Outcome>();
   private readonly scripts = new Map<string, string>();
+  /** Where an answer that is on its way can be kept. */
+  private readonly keep = new Map<string, { files: StaticCache; key: string; url: URL }>();
   private readonly started = new Map<string, { status: number; statusText: string; headers: Array<{ name: string; value: string }> }>();
   private readonly relays: WebSocketRelay[] = [];
   private readonly gate = new Gate();
@@ -79,6 +82,9 @@ export class StateProxy {
       const script = this.scripts.get(r.id);
       this.scripts.delete(r.id);
       this.started.delete(r.id);
+      const keep = this.keep.get(r.id);
+      this.keep.delete(r.id);
+      if (keep && body?.length) keep.files.put(keep.key, keep.url, r.statusCode, r.headers, body);
       if (script && body?.length && r.statusCode === 200 && isScript(mime)) this.recorder.script(this.state.name, script, body);
       const omitted = !body ? "the body could not be decoded" : !body.length && Number(first(r.headers["content-length"])) > 0 ? "the body was too large to record" : undefined;
       this.recorder.end(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers), ended: Date.now(), ...(body ? { body } : {}), ...(omitted ? { omitted } : {}) });
@@ -88,6 +94,7 @@ export class StateProxy {
       // An event stream that a page closes ends this way, and still shows that the route exists.
       const response = this.started.get(r.id);
       this.started.delete(r.id);
+      this.keep.delete(r.id);
       this.scripts.delete(r.id);
       if (response) this.recorder.end(r.id, { ...response, ended: Date.now(), omitted: "the connection closed before the body ended" });
       else this.recorder.abort(r.id);
@@ -141,10 +148,26 @@ export class StateProxy {
     const sent = await this.bodyOf(r);
     const classified = classify({ method: r.method, url, headers: r.headers, body: sent });
     operations = classified.operations;
+    // A file that a page loads as a part of itself, or that `analyze` reads. What the agent asks for by name counts and is always sent.
+    const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, destination, classified);
+    const key = isFile && !call && policy.config.cache ? state.files.key(url, r.headers) : undefined;
+    const { files } = state;
+    const fromCache = () => {
+      const kept = key && files.get(key);
+      if (!kept) return undefined;
+      policy.used.cached++;
+      this.recorder.log("from-cache", { id: r.id, state: state.name, group, url: r.url });
+      return { response: kept };
+    };
     if (group !== "target") {
       const excluded = policy.scope.excluded({ url, classified });
       if (excluded) return refuse(outsideOf(excluded));
+      const kept = fromCache();
+      if (kept) return kept;
       if (group === "asset") {
+        const limit = isFile ? await policy.spend(classified, () => state.held(classified), true) : undefined;
+        if (limit) return refuse(limit);
+        if (key) this.keep.set(r.id, { files, key, url });
         for (const h of ["cookie", "authorization"]) delete headers[h];
         if (destination === "script") this.scripts.set(r.id, r.url);
       }
@@ -152,7 +175,8 @@ export class StateProxy {
       return { headers };
     }
 
-    if (state.readOnly && !classified.kinds.has("read") && !new RegExp(state.config.refreshRequests, "i").test(url.pathname)) return refuse("the State is read-only during a crawl");
+    const held = state.held(classified, { url, isCheck: call?.check === true });
+    if (held) return refuse(held);
     const given = first(headers.authorization);
     const foreignCredential = call && given && given !== state.tokens.get(url.origin) ? `not the session's own (${createHash("sha256").update(given).digest("hex").slice(0, 12)})` : undefined;
     const permit = await policy.permit(
@@ -162,6 +186,12 @@ export class StateProxy {
       async () => signingIn && !classified.kinds.has("destructive") && this.isSignInRequest(url, await r.body.getText().catch(() => "")),
     );
     if (!permit.allowed) return refuse(permit.rule);
+    const kept = fromCache();
+    if (kept) {
+      permit.undo();
+      return kept;
+    }
+    policy.identify(headers);
     if (state.config.signIn === "static") {
       const value = await state.staticHeader().catch((err: Error) => err);
       if (value instanceof Error) {
@@ -170,7 +200,7 @@ export class StateProxy {
       }
       headers[state.config.header.toLowerCase()] = value;
     }
-    const limit = await policy.spend(classified);
+    const limit = await policy.spend(classified, () => state.held(classified, { url, isCheck: call?.check === true }), isFile);
     if (limit) {
       permit.undo();
       return refuse(limit);
@@ -187,6 +217,7 @@ export class StateProxy {
     const body = await r.body.getDecodedBuffer().catch(() => undefined);
     this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : state.window ? "person" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
     this.scripts.set(r.id, r.url);
+    if (key) this.keep.set(r.id, { files, key, url });
     this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: permit.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
     if (call) call.exchange = r.id;
     return { headers };

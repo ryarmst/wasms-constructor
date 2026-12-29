@@ -6,6 +6,7 @@ name: shopfront
 scope:
   targets:
     - { origin: "http://127.0.0.1:8081" } # paths: ["/portal/", "/api/"] would allow only what begins like that
+    # - { origin: "https://app.example.com", public: true } # without it, a target on the internet is refused
   # exclude:
   #   - { path: "^/api/payments/", reason: The payment provider did not agree }
   #   - { path: "^/graphql$", operation: "^refund", reason: Refunds go to the bank }
@@ -22,7 +23,11 @@ rules:
   - { name: other writes, match: { writes: true }, then: allow }
   - { name: reads, match: { kind: read }, then: allow }
 
-limits: { perMinute: 120, total: 5000, writes: 300, codes: 5 }
+# Scripts, styles, fonts and images that a page loads do not count, and are not requested twice.
+limits: { perSecond: 20, perMinute: 600, total: 5000, writes: 300, codes: 5 }
+
+# Sent with every request to a target, as many bug bounty programs ask for:
+# identify: { headers: { X-Bug-Bounty: my-handle }, userAgent: bounty/my-handle }
 
 # For an agent in the container: its model provider. Everything else is out of its reach.
 # agent: { hosts: [api.anthropic.com] }

@@ -184,7 +184,7 @@ function render(s) {
     const signIn = e.querySelector(".sign-in");
     if (signIn) signIn.disabled = x.owner !== "agent" || s.paused;
   });
-  $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes`;
+  $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes, and ${s.used.files} files that are not counted`;
 
   const { scope } = s;
   lines($("targets"), [...scope.targets.map((t) => `${t.origin}${t.paths ? ` only ${t.paths.join(", ")}` : ""}`), ...(scope.signIn.length ? [`While signing in: ${scope.signIn.join(", ")}`] : []), ...(scope.assets.length ? [`Files only: ${scope.assets.join(", ")}`] : []), ...(scope.until ? [`Until ${new Date(scope.until).toLocaleString()}`] : [])]);

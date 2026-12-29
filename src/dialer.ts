@@ -5,18 +5,19 @@ import { connect, isIP, type AddressInfo, type Socket } from "node:net";
 import { addressKind } from "./address.js";
 
 export type Lookup = (host: string) => Promise<string[]>;
-/** target: a target of the engagement. local: another host that has to have a local address. external: one that has to have a public address. */
-export type Reach = "target" | "local" | "external" | "refuse";
+/** local: a host that has to have a local address. external: one that has to have a public address. */
+export type Reach = "local" | "external" | "refuse";
+
+export const systemLookup: Lookup = async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address);
 
 export class DialError extends Error {}
-
-const systemLookup: Lookup = async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address);
 
 /**
  * Opens every outgoing connection. It resolves a host, checks the address, and
  * connects to that same address, so the name cannot change its meaning in between.
  *
- * In phase C1 a target has to be a local address and everything else a public one.
+ * A name must not lead somewhere else than the engagement says: one that should be
+ * on the internet not into this network, and one in this network not out of it.
  */
 export class Dialer {
   private server?: Server;
