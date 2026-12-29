@@ -31,28 +31,37 @@ const attribute = (tag: string, name: string) => {
 };
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Matches the token in a page, with its value as the group, whichever of the two attributes comes first. */
+const finds = (tag: string, name: string, attr: "content" | "value") => {
+  const [named, value] = [`name=["']?${name}(?=["'\\s/>])`, `${attr}=["']?([^"'\\s>]+)`];
+  return tag.search(/\sname\s*=/i) < tag.search(attr === "content" ? /\scontent\s*=/i : /\svalue\s*=/i) ? `${named}[^>]*?\\s${value}` : `${value}["']?[^>]*?\\s${named}`;
+};
+
 /** The token of a page: that of its `meta` element, which holds for all of it, or that of its first form with one. */
 export function pageToken(html: string): PageToken | undefined {
   const meta = new Map<string, string>();
-  let input: { name: string; value: string } | undefined;
+  const tags = new Map<string, string>();
+  let input: { name: string; value: string; tag: string } | undefined;
   for (const [tag, kind] of html.matchAll(/<(meta|input)\b[^>]*>/gi)) {
     const name = attribute(tag, "name");
     if (!name) continue;
     if (kind!.toLowerCase() === "meta") {
       const content = attribute(tag, "content");
-      if (content && /^[_-]*[xc]srf/i.test(name)) meta.set(name.toLowerCase().replace(/^_/, ""), content);
+      if (!content || !/^[_-]*[xc]srf/i.test(name)) continue;
+      meta.set(name.toLowerCase().replace(/^_/, ""), content);
+      tags.set(name.toLowerCase().replace(/^_/, ""), tag);
     } else if (!input && FIELD.test(name) && /^hidden$/i.test(attribute(tag, "type") ?? "")) {
       const value = attribute(tag, "value");
-      if (value) input = { name, value };
+      if (value) input = { name, value, tag };
     }
   }
   const [name, value] = [...meta].find(([n]) => /^(csrf|xsrf)([-_]?token)?$/.test(n)) ?? [];
   if (name && value) {
     // Rails names the field in csrf-param, and Spring in _csrf_parameter and _csrf_header.
     const field = meta.get("csrf-param") ?? meta.get("csrf_parameter") ?? input?.name ?? "_token";
-    return { value, field, header: meta.get("csrf_header") ?? HEADERS[field] ?? "X-CSRF-Token", regex: `name="_?${escape(name)}" content="([^"]+)"` };
+    return { value, field, header: meta.get("csrf_header") ?? HEADERS[field] ?? "X-CSRF-Token", regex: finds(tags.get(name)!, `_?${escape(name)}`, "content") };
   }
-  return input && { value: input.value, field: input.name, header: HEADERS[input.name] ?? "X-CSRF-Token", regex: `name="${escape(input.name)}"[^>]* value="([^"]+)"` };
+  return input && { value: input.value, field: input.name, header: HEADERS[input.name] ?? "X-CSRF-Token", regex: finds(input.tag, escape(input.name), "value") };
 }
 
 /** The header in which a client repeats a cookie, when its name says that it is there for that. */
@@ -110,8 +119,10 @@ export function addToken(request: Outgoing, page: PageToken | undefined, cookies
 /** The lines of a multipart body end with CRLF, which is easy to forget. What a part holds is left as it is. */
 export function crlf(body: string, boundary: string): string {
   const mark = `--${boundary}`;
-  if (!new RegExp(`(^|[^\\r])\\n${escape(mark)}|^${escape(mark)}\\n`).test(body)) return body;
   const parts = body.split(new RegExp(`(?:^|\\r?\\n)${escape(mark)}(?=--|\\r?\\n)`));
+  const bare = /(^|[^\r])\n/;
+  const heads = parts.slice(1).map((part) => /^\r?\n[\s\S]*?(\r?\n\r?\n|$)/.exec(part)?.[0] ?? "");
+  if (!new RegExp(`${bare.source}${escape(mark)}`).test(body) && !heads.some((h) => bare.test(h))) return body;
   return parts
     .map((part, i) => {
       if (i === 0) return part;

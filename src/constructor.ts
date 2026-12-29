@@ -167,9 +167,10 @@ export class Constructor {
       this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations });
       if (/html/i.test(typeOf(e)) && e.response!.body?.length) {
         const token = pageToken(e.response!.body.toString("utf8"));
-        const { pageTokens } = this.runtime(e.state).session;
+        // Not with `runtime`, which refuses while the run is paused. What was under way still arrives then.
+        const pageTokens = this.states.get(e.state.toLowerCase())?.session.pageTokens;
         // A page without one, such as an error, does not take back that of the page before.
-        if (token || !pageTokens.has(url.origin)) pageTokens.set(url.origin, token ?? null);
+        if (pageTokens && (token || !pageTokens.has(url.origin))) pageTokens.set(url.origin, token ?? null);
       }
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
@@ -424,7 +425,7 @@ export class Constructor {
       if (!isRead && request.csrf !== false && !hasToken({ method: request.method, url, headers, body })) {
         const held = await context.cookies(url.href);
         // No page was seen since the sign-in. A write without the token can end the session, so one is asked for first.
-        if (held.length && !session.pageTokens.has(url.origin) && this.policy.byRules(request.method, url, facts).action === "allow") {
+        if (held.length && !session.pageTokens.has(url.origin) && this.policy.decide(request.method, url, facts).action === "allow") {
           await this.fetchDirect(runtime, `${url.origin}/`).catch(() => {});
           if (!session.pageTokens.has(url.origin)) session.pageTokens.set(url.origin, null);
         }
@@ -509,16 +510,16 @@ export class Constructor {
       if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
       frontier.seen.add(url.href);
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
-      let { action, rule, waived } = this.checkRules("GET", url.href, {}, "");
+      let { action, rule } = this.checkRules("GET", url.href, {}, "");
       // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
-      if (action === "allow" && route !== undefined) ({ action, rule, waived } = this.checkRoute(url.origin, route));
+      if (action === "allow" && route !== undefined) ({ action, rule } = this.checkRoute(url.origin, route));
       if (action !== "allow") {
         notOpened.push({ url: url.href, why: rule });
         this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
         return;
       }
-      // Scripts name the address that ends the session more often than any other. A rule about it does not hold while approvals are off.
-      if (this.policy.protections.signOut && (onlyInScripts || waived) && SIGN_OUT.test(decode(url.pathname + url.search + url.hash))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
+      // Scripts name the address that ends the session more often than any other. While approvals are off, no rule holds a link to it.
+      if (this.policy.protections.signOut && (onlyInScripts || !this.policy.protections.approvals) && SIGN_OUT.test(decode(url.pathname + url.search + url.hash))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
       frontier.queue.push(url.href);
     };
     return session.use("crawl", async () => {
@@ -605,7 +606,7 @@ export class Constructor {
       result.added += added;
     }
     if (!tried.size && (await this.fetchMaps(runtime))) result = { ...(await this.readAll()), added: result.added };
-    writeFileSync(join(this.folder, "client.json"), JSON.stringify({ client: result.client, hosts: result.hosts, secrets: result.secrets, unresolved: result.unresolved, notLoaded: result.notLoaded, skipped: result.skipped }, null, 2), { mode: 0o600 });
+    writeFileSync(join(this.folder, "client.json"), JSON.stringify({ client: result.client, hosts: result.hosts, secrets: result.secrets, unresolved: result.unresolved, notLoaded: result.notLoaded, skipped: result.skipped, csrf: result.csrf }, null, 2), { mode: 0o600 });
     return result;
   }
 
@@ -641,7 +642,7 @@ export class Constructor {
   }
 
   /** What the exclusions and the rules say about a route, read as if it were a path. `paths` of the scope are about requests. */
-  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule" | "waived"> {
+  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule"> {
     // Set and not resolved: `//logout` would be a host.
     const url = new URL(origin);
     const [, path, query] = /^([^?]*)(.*)$/s.exec(route)!;

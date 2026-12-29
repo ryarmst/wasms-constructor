@@ -121,7 +121,7 @@ export class Policy {
   /** What the rules say, for something that the scope was asked about already. */
   byRules(method: string, url: URL, classified: Classified): Decision {
     const decision = decide(this.rules, { method, url, classified });
-    return decision.action === "ask" && !this.protections.approvals ? { ...decision, action: "allow", rule: `${decision.rule}, approvals are off`, waived: true } : decision;
+    return decision.action === "ask" && !this.protections.approvals ? { ...decision, action: "allow", rule: `${decision.rule}, approvals are off` } : decision;
   }
 
   protect(change: Partial<Protections>) {

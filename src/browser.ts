@@ -47,7 +47,6 @@ interface StackTrace {
   parent?: StackTrace;
 }
 
-/** The browser of one State: a context, and the page the agent is looking at. */
 /**
  * Opens an address. For an error without a body the browser shows a page of its own, a moment after the navigation has
  * failed. A navigation that starts before that is lost, and so is each one after it.
@@ -61,6 +60,7 @@ export async function goTo(page: Page, url: string, options: Parameters<Page["go
   }
 }
 
+/** The browser of one State: a context, and the page the agent is looking at. */
 export class StateBrowser {
   private current?: Page;
   private opening: Promise<Page> | undefined;

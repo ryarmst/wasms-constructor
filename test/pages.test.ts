@@ -1,7 +1,9 @@
 // An application that answers with pages: forms, a session before the sign-in, tokens against forged requests, and lists that can be sorted.
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Constructor } from "../src/constructor.js";
 import { addToken, cookieHeader, crlf, hasToken, pageToken } from "../src/csrf.js";
@@ -14,6 +16,7 @@ interface Hit {
   headers: Record<string, unknown>;
 }
 const hits: Hit[] = [];
+let release: (() => void) | undefined;
 const sessions = new Map<string, { user?: string; token: string }>();
 let server: Server;
 let origin: string;
@@ -59,6 +62,7 @@ beforeAll(async () => {
       if (path === "/me") return session.user ? page(session.user) : answer(302, "", { location: "/login" });
       if (path === "/export") return answer(200, "a,b", { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=x.csv" });
       if (path === "/") return page(`<a href="/export">Export</a><a href="/gone">Gone</a><a href="/after">After</a><a href="/logout">Leave</a><a href="/list">List</a>${["orders", "users", "reports", "files"].map((a) => `<a href="/index.php?action=${a}">${a}</a>`).join("")}<a href="/last">Last</a>`);
+      if (path === "/slow") return void (release = () => page("slow"));
       if (path === "/gone") return void response.writeHead(404, cookie).end();
       if (path === "/list") return page(list.map((q) => `<a href="/list?${q}">x</a>`).join(""));
       if (path === "/last") return page(`<form method="post" action="/posts/7"><input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="x"><input name="title"></form><form method="post" action="/posts/7"><input type="hidden" name="_method" value="delete"><button>x</button></form><form method="post" action="/posts"><input name="title"></form><a data-method="delete" data-confirm="Sure?" href="/links/7">Delete</a><a data-method="put" data-remote="true" href="/links/7?done=1">Done</a><a data-method="get" data-remote="true" href="/links/new">New</a><a data-turbo-method="patch" href="/links/7/move">Move</a><button hx-post="/links/7/like">Like</button><select name="by" data-remote="true" data-method="post" data-url="/links/sort"></select>`);
@@ -136,6 +140,31 @@ describe("tokens against forged requests", () => {
     session.pageTokens.clear();
     expect(await c.send({ state: "Max", method: "POST", url: "/posts", headers: FORM, body: "title=y" })).toMatchObject({ status: 302 });
     expect(hits.map((h) => `${h.method} ${h.url}`)).toEqual(["GET /", "POST /posts"]);
+    // Nothing is asked for a write that the scope leaves out.
+    session.pageTokens.clear();
+    hits.length = 0;
+    const { scope } = c.policy;
+    c.policy.scope = scope.narrow({ exclude: [{ path: "^/posts", reason: "not ours" }] });
+    try {
+      expect(await c.send({ state: "Max", method: "POST", url: "/posts", headers: FORM, body: "title=y" })).toMatchObject({ refused: expect.stringContaining("not ours") });
+    } finally {
+      c.policy.scope = scope;
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it("records a page that arrives when the run was paused meanwhile", async () => {
+    const answer = c.send({ state: "Max", method: "GET", url: "/slow" });
+    await expect.poll(() => release).toBeDefined();
+    c.policy.paused = true;
+    try {
+      release!();
+      await answer.catch(() => {});
+    } finally {
+      c.policy.paused = false;
+    }
+    expect(await answer).toMatchObject({ status: 200 });
+    expect(c.recorder.recent.at(-1)!.line).toBe("GET /slow 200");
   });
 
   it("leaves it out when told to, and says in the analysis what such a write got", async () => {
@@ -144,10 +173,12 @@ describe("tokens against forged requests", () => {
     expect(await c.send({ state: "Max", method: "GET", url: "/me" })).toMatchObject({ status: 302 });
     const { csrf } = (await c.analyze("Max"))!;
     expect(csrf).toEqual({
-      tokens: [{ name: "authenticity_token", issuedIn: { location: "body", regex: 'name="_?csrf-token" content="([^"]+)"' }, sendAs: [{ location: "body", name: "authenticity_token" }, { location: "header", name: "X-CSRF-Token" }], seenOn: expect.stringMatching(/^GET /) }],
+      tokens: [{ name: "authenticity_token", issuedIn: { location: "body", regex: expect.any(String) }, sendAs: [{ location: "body", name: "authenticity_token" }, { location: "header", name: "X-CSRF-Token" }], seenOn: expect.stringMatching(/^GET /) }],
       without: [{ request: "POST /posts", status: 422 }],
       sameSite: { _app: "Lax" },
     });
+    expect(new RegExp((csrf.tokens[0]!.issuedIn as { regex: string }).regex).exec('<meta name="csrf-param" content="p" /><meta name="csrf-token" content="t" />')?.[1]).toBe("t");
+    expect(JSON.parse(readFileSync(join(c.folder, "client.json"), "utf8")).csrf).toEqual(csrf);
   });
 
   it("leaves a token alone that the request brings", async () => {
@@ -160,11 +191,14 @@ describe("tokens against forged requests", () => {
     ["Laravel", "<meta name='csrf-token' content='a2'>", "a2", "_token", "X-CSRF-Token"],
     ["Spring", '<meta name="_csrf" content="a3"/><meta name="_csrf_header" content="X-XSRF"/><meta name="_csrf_parameter" content="_c"/>', "a3", "_c", "X-XSRF"],
     ["ASP.NET", '<input name="__RequestVerificationToken" type="hidden" value="a4" />', "a4", "__RequestVerificationToken", "RequestVerificationToken"],
+    ["the value before the name", '<meta content="_t" name="csrf-param"/><meta content="a5" name="csrf-token"/>', "a5", "_t", "X-CSRF-Token"],
+    ["no quotes", "<meta name=_csrf_header content=X-H><meta name=_csrf content=a6>", "a6", "_token", "X-H"],
+    ["a hidden field with the value first", "<input type='hidden' value='a7' name='_token'>", "a7", "_token", "X-CSRF-Token"],
     ["an escaped value", '<input name=_csrf type=hidden value="a&#43;b&amp;c">', "a+b&c", "_csrf", "X-CSRF-Token"],
   ])("reads the page of %s", (_, html, value, field, header) => {
     const token = pageToken(html)!;
     expect(token).toMatchObject({ value, field, header });
-    if (!value.includes("&")) expect(new RegExp(token.regex).exec(html.replaceAll("'", '"'))?.[1]).toBe(value);
+    if (!value.includes("&")) expect(new RegExp(token.regex).exec(html)?.[1]).toBe(value);
   });
 
   it("sees what is no token", () => {
@@ -185,6 +219,8 @@ describe("a multipart body", () => {
   it("gets the line ends that it needs, and what a part holds stays", () => {
     expect(crlf(lines("\n"), "x1")).toBe(lines("\r\n"));
     expect(crlf(lines("\r\n"), "x1")).toBe(lines("\r\n"));
+    // Only what stands between the boundaries has the wrong ones.
+    expect(crlf(lines("\n").replace(/\n(?=--x1)|(?<=--x1)\n/g, "\r\n"), "x1")).toBe(lines("\r\n"));
     expect(crlf('--x1\nContent-Disposition: form-data; name="empty"\n\n\n--x1--\n', "x1")).toBe('--x1\r\nContent-Disposition: form-data; name="empty"\r\n\r\n\r\n--x1--\r\n');
   });
 
@@ -210,6 +246,8 @@ describe("protections", () => {
     // A crawl would sign itself out where a rule does not hold it back any more.
     const left = await c.crawl("Anonymous", 5, "/logout?now");
     expect(left.notOpened).toContainEqual({ url: `${origin}/logout?now`, why: "it looks like a sign-out" });
+    // The rules here do not know this one, and a page can link to it as well.
+    expect((await c.crawl("Anonymous", 5, "/auth/sign-off")).notOpened).toContainEqual({ url: `${origin}/auth/sign-off`, why: "it looks like a sign-out" });
     c.policy.protect({ signOut: false });
     expect((await c.crawl("Anonymous", 5, "/logout?again")).pages.map((p) => p.url)).toContain(`${origin}/logout?again`);
     c.policy.protect({ approvals: true, signOut: true });
