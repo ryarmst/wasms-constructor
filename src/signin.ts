@@ -52,6 +52,9 @@ async function submit(field: Locator, page: Page, selector: string | undefined) 
   });
 }
 
+/** Whether the page itself is an answer of the proxy, and not only something that it asked for at the same address. */
+const isRefusal = (page: Page) => page.evaluate(() => document.contentType === "application/json" && Boolean(document.body?.textContent?.includes('"refusedBy":"wasms-constructor"')));
+
 async function remember(page: Page) {
   const box = page.getByLabel(REMEMBER).filter({ visible: true }).first();
   if (await box.count()) await box.check({ timeout: 2000 }).catch(() => {});
@@ -90,7 +93,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   let goneSince = 0;
   const after = await until(page, 15_000, async () => {
     // The browser shows the refusal as a page, which has no form either.
-    if (refused(page.url())) return "refused";
+    if (refused(page.url()) && (await isRefusal(page))) return "refused";
     if (await codeField()) return "code";
     const form = await passwordField();
     if (!form) {

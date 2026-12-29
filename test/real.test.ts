@@ -1,9 +1,11 @@
 // What a real application needs: a public address, a name to be known by, files that do not use up the limits, and routes behind `#`.
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { StaticCache } from "../src/cache.js";
 import { parseConfig } from "../src/config.js";
 import type { Constructor } from "../src/constructor.js";
-import { config, RULES, started, testServer, type TestServer } from "./app.js";
+import { config, RULES, started, testServer, until, type TestServer } from "./app.js";
 
 const PUBLIC = "93.184.215.14";
 /** Nothing here may reach the internet, so a connection to the public address ends at the test application. */
@@ -27,7 +29,7 @@ const SPA = `
 const show = () => {
   const route = location.hash.slice(1) || "/home";
   document.getElementById("view").textContent = "route " + route;
-  document.getElementById("nav").innerHTML = route.startsWith("/home") ? '<a href="#/orders">o</a><a href="#top">t</a><a href="#/orders/1">1</a><a href="#/logout">out</a>' : "";
+  document.getElementById("nav").innerHTML = route.startsWith("/home") ? '<a href="#/orders">o</a><a href="#top">t</a><a href="#/orders/1">1</a><a href="#/logout">out</a><a href="#//logout">2</a><a href="#//evil.test/logout">3</a><a href="#/%5Clogout">4</a><a href="#/x/../logout">5</a>' : "";
   if (route === "/orders") fetch("/api/orders-of-route");
   if (route === "/logout") fetch("/api/left");
 };
@@ -38,6 +40,10 @@ function A() {} function B() {}`;
 let app: TestServer;
 beforeAll(async () => {
   app = await testServer({
+    "/with-file": html(COVERED + '<script src="/a.js"></script>'),
+    "/mapped": html('<script src="/mapped.js"></script>'),
+    "/mapped.js": js("let a = 1;\n//# sourceMappingURL=/maps/1"),
+    "/maps/1": [200, "application/json", '{"version":3,"sources":[],"mappings":""}'],
     "/page": html('<script src="/a.js"></script><img src="/i.png"><img src="/i.svg">'),
     "/a.js": js("fetch('/api/from-page')"),
     "/i.png": [200, "image/png", "png"],
@@ -55,13 +61,14 @@ const open = (c: Constructor, path: string, state = "Anonymous") => c.inPage(sta
 
 describe("a target on the internet", () => {
   const at = (origin: string, more = "") => config(app, "", undefined, `targets: [{ origin: "${origin}"${more} }]`);
-  const lookup = async (h: string) => (h === "shop.test" ? [PUBLIC] : h === "inside.test" ? ["127.0.0.1"] : h === "metadata.test" ? ["169.254.169.254"] : []);
+  const lookup = async (h: string) => (h === "shop.test" ? [PUBLIC] : h === "inside.test" ? ["127.0.0.1"] : h === "mixed.test" ? ["169.254.169.254", PUBLIC] : h === "metadata.test" ? ["169.254.169.254"] : []);
 
   it.each([
     ["a public name without the setting", "http://shop.test", "", "add `public: true`"],
     ["a public address without the setting", `http://${PUBLIC}`, "", "add `public: true`"],
     ["a name inside this network with it", "http://inside.test", ", public: true", "is not on the internet"],
     ["an address that is neither", "http://metadata.test", "", "never connected to"],
+    ["a public address behind another", "http://mixed.test", "", `(${PUBLIC})`],
   ])("does not start with %s", async (_, origin, more, why) => {
     await expect(started(at(origin, more), {}, { lookup })).rejects.toThrow(why);
   });
@@ -164,9 +171,67 @@ describe("limits", () => {
       await c.stop();
     }
   });
+
+  it("does not count what analyze reads, whatever its name", async () => {
+    app.hits.length = 0;
+    const c = await started(config(app));
+    try {
+      await open(c, "/mapped");
+      const { total } = c.policy.used;
+      await c.analyze("Anonymous");
+      expect([hits("/maps/1").length, c.policy.used.total]).toEqual([1, total]);
+    } finally {
+      await c.stop();
+    }
+  });
+
+  it("slows files down when it is told to, and refuses none", async () => {
+    const images = Array.from({ length: 7 }, (_, i) => `/pic${i}.png`);
+    const gallery = await testServer({ "/": html(images.map((i) => `<img src="${i}">`).join("")), ...Object.fromEntries(images.map((i) => [i, [200, "image/png", "x"]])) });
+    const c = await started(config(gallery, "limits: { filesPerSecond: 3 }"));
+    try {
+      const at = Date.now();
+      await c.inPage("Anonymous", "test", async (p) => void (await p.goto(gallery.origin, { waitUntil: "load" })));
+      expect(Date.now() - at).toBeGreaterThan(1900);
+      expect(gallery.hits.filter((h) => h.url.includes("pic"))).toHaveLength(7);
+      expect(c.policy.used.total).toBe(1);
+    } finally {
+      await c.stop();
+      await gallery.close();
+    }
+  });
 });
 
 describe("what is kept", () => {
+  it("is not an answer that was on its way when the session ended", async () => {
+    let asked = 0;
+    let answer!: () => void;
+    const slow = createServer((request, response) => {
+      if (request.url !== "/slow.js") return void response.writeHead(200, { "content-type": "text/html" }).end('<script src="/slow.js"></script>');
+      asked++;
+      const send = () => void response.writeHead(200, { "content-type": "text/javascript" }).end("1");
+      if (asked > 1) send();
+      else answer = send;
+    });
+    await new Promise<void>((done) => slow.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(slow.address() as AddressInfo).port}`;
+    const c = await started(config(app, "", undefined, `targets: [{ origin: "${origin}" }]`));
+    try {
+      const first = open(c, origin);
+      await until(() => asked === 1);
+      c.sessions[0]!.clear();
+      answer();
+      await first;
+      await open(c, origin);
+      expect(asked).toBe(2);
+    } finally {
+      await c.stop();
+      slow.closeAllConnections();
+      slow.close();
+    }
+  });
+
+
   const kept = (path: string, headers: Record<string, string>, status = 200) => {
     const cache = new StaticCache();
     const url = new URL(path, "http://a.test");
@@ -219,6 +284,31 @@ describe("signing in", () => {
     }
   }, 40_000);
 
+  it("takes no notice when the page after the login is refused something at its own address", async () => {
+    const shop = await testServer({ "/": html("<script>fetch('/', { method: 'DELETE' })</script>") });
+    const c = await started(config(shop, "", form("/login")), secrets);
+    try {
+      expect(await c.signIn("Alice")).toMatchObject({ done: true, ok: true });
+      expect(c.policy.refusals).toContainEqual(expect.objectContaining({ method: "DELETE", url: `${shop.origin}/` }));
+    } finally {
+      await c.stop();
+      await shop.close();
+    }
+  }, 40_000);
+
+  it("asks again for the files it received before the login", async () => {
+    app.hits.length = 0;
+    const c = await started(config(app, "", form("/with-file")), secrets);
+    try {
+      expect(await c.signIn("Alice")).toMatchObject({ ok: true });
+      await open(c, "/page", "Alice");
+      await open(c, "/page", "Alice");
+      expect(hits("/a.js")).toHaveLength(2);
+    } finally {
+      await c.stop();
+    }
+  }, 40_000);
+
   it("says what was refused when it fails", async () => {
     const strict = RULES.replace("rules:\n", 'rules:\n  - { name: no pictures, match: { path: "[.]png$" }, then: refuse }\n');
     const c = await started(parseConfig(`name: t\nscope: { targets: [{ origin: "${app.origin}" }] }\n${strict}\n${form("/page")}`), secrets);
@@ -240,7 +330,7 @@ describe("routes behind #", () => {
       const route = (u: string) => u.slice(app.origin.length);
       expect(pages.map((p) => route(p.url))).toEqual(expect.arrayContaining(["/spa#/home", "/spa#/orders", "/spa#/orders/1"]));
       expect(pages.every((p) => p.status === 200)).toBe(true);
-      expect(notOpened).toEqual([{ url: `${app.origin}/spa#/logout`, why: "keep sessions alive" }]);
+      expect(notOpened.map((n) => `${route(n.url)} ${n.why}`).sort()).toEqual(["/spa#//evil.test/logout", "/spa#//logout", "/spa#/%5Clogout", "/spa#/logout", "/spa#/x/../logout"].map((r) => `${r} keep sessions alive`).sort());
       expect([hits("/api/orders-of-route").length, hits("/api/left").length]).toEqual([1, 0]);
       await c.analyze("Anonymous");
       const leads = Object.fromEntries(c.leads.all.filter((l) => l.kind === "page").map((l) => [route(l.url), l.status]));

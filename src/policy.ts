@@ -47,6 +47,7 @@ export class Policy {
   readonly addedAssets = new Set<string>();
   readonly wantedAssets = new Map<string, { count: number; example: string; state: string; refused?: true }>();
   private recent: number[] = [];
+  private recentFiles: number[] = [];
   private readonly targets: Array<{ host: string; port: number; secure: boolean; public: boolean }>;
 
   /** Called for each refused request. */
@@ -139,8 +140,8 @@ export class Policy {
   }
 
   /** Whether a page loads this as a part of itself. It does not count against the limits. */
-  isFile(method: string, url: URL, headers: Parameters<typeof isStatic>[2], classified: Classified): boolean {
-    return classified.kinds.has("read") && isStatic(url, method, headers);
+  isFile(method: string, url: URL, destination: string, classified: Classified): boolean {
+    return classified.kinds.has("read") && isStatic(url, method, destination);
   }
 
   /** Adds what tells the application whose requests these are. */
@@ -169,9 +170,19 @@ export class Policy {
   async spend(classified: Classified, held: () => string | undefined, isFile = false): Promise<string | undefined> {
     const { limits } = this.config;
     if (isFile) {
-      const why = this.stopped ?? held();
-      if (!why) this.used.files++;
-      return why;
+      // A page without its scripts shows nothing, so a file waits as long as it takes.
+      for (const n = limits.filesPerSecond; ; ) {
+        const why = this.stopped ?? held();
+        if (why) return why;
+        const now = Date.now();
+        const wait = n && this.recentFiles.length >= n ? this.recentFiles.at(-n)! + 1000 - now : 0;
+        if (wait <= 0) {
+          if (n) this.recentFiles = [...this.recentFiles.slice(1 - n || this.recentFiles.length), now];
+          this.used.files++;
+          return undefined;
+        }
+        await new Promise((r) => setTimeout(r, wait + 5));
+      }
     }
     const writes = !classified.kinds.has("read");
     const full = () => (this.stopped ?? held() ?? (this.used.total >= limits.total ? `limit of ${limits.total} requests reached` : writes && this.used.writes >= limits.writes ? `limit of ${limits.writes} writes reached` : undefined));

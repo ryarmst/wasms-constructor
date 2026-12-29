@@ -267,6 +267,7 @@ describe("taking a State over", () => {
     });
     expect(await api("/take-over", { state: "Anonymous" })).toMatchObject({ status: 200 });
     expect(anonymous()).toMatchObject({ owner: "person", window: true });
+    const { files } = anonymous();
     await expect(c.inPage("Anonymous", "test", async () => {})).rejects.toThrow("a person has it");
     expect(await api("/loans", { state: "Anonymous" })).toMatchObject({ status: 409 });
     const page = await c.personsPage("Anonymous");
@@ -279,6 +280,8 @@ describe("taking a State over", () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(await api("/hand-back", { state: "Anonymous" })).toMatchObject({ status: 200 });
     expect(anonymous()).toMatchObject({ owner: "agent", window: false });
+    // The person may have changed who is signed in.
+    expect(anonymous().files).not.toBe(files);
     expect(await page.title()).toBe("false");
     expect(anonymous().handedBack!.requests).toContain("DELETE /api/items/1 200");
     expect(log().find((l) => l.type === "request" && l.method === "DELETE")).toMatchObject({ rule: "destructive, sent by a person" });

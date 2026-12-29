@@ -171,7 +171,7 @@ export class Constructor {
     const addresses = isIP(host) ? [host] : await Promise.race([(this.options.lookup ?? systemLookup)(host).catch(() => []), new Promise<string[]>((done) => (timer = setTimeout(() => done([]), 5000)))]).finally(() => clearTimeout(timer));
     const kinds = addresses.map(addressKind);
     if (!kinds.length || kinds.includes(onInternet ? "public" : "local")) return;
-    if (kinds.includes("public")) throw new ConfigError(`${origin} is on the internet (${addresses[0]}). If you may test it there, add \`public: true\` to this target.`);
+    if (kinds.includes("public")) throw new ConfigError(`${origin} is on the internet (${addresses[kinds.indexOf("public")]}). If you may test it there, add \`public: true\` to this target.`);
     throw new ConfigError(`${origin} has the address ${addresses[0]}, ${onInternet ? "which is not on the internet, and the target says `public: true`" : "which is never connected to"}`);
   }
 
@@ -451,7 +451,7 @@ export class Constructor {
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
       let { action, rule } = this.checkRules("GET", url.href, {}, "");
       // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
-      if (action === "allow" && route !== undefined) ({ action, rule } = this.checkRoute(new URL(route, url.origin)));
+      if (action === "allow" && route !== undefined) ({ action, rule } = this.checkRoute(url.origin, route));
       if (action !== "allow") {
         notOpened.push({ url: url.href, why: rule });
         this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
@@ -585,7 +585,12 @@ export class Constructor {
   }
 
   /** What the exclusions and the rules say about a route, read as if it were a path. `paths` of the scope are about requests. */
-  private checkRoute(url: URL): Pick<Decision, "action" | "rule"> {
+  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule"> {
+    // Set and not resolved: `//logout` would be a host.
+    const url = new URL(origin);
+    const [, path, query] = /^([^?]*)(.*)$/s.exec(route)!;
+    url.pathname = path!;
+    url.search = query!;
     const classified = classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) });
     const excluded = this.policy.scope.excluded({ url, classified });
     return excluded ? { action: "refuse", rule: outsideOf(excluded) } : decide(this.policy.rules, { method: "GET", url, classified });
@@ -656,6 +661,8 @@ export class Constructor {
       () => {
         session.session = "signed in";
         session.signedInAt = Date.now();
+        // The login page's files are those of somebody who is not signed in.
+        session.clearFiles();
         session.detail = "";
       },
       (err: Error) => {
@@ -874,6 +881,8 @@ export class Constructor {
     await open?.dismissDialogs();
     await this.settle(session.name);
     session.window = false;
+    // The person may have signed out, or in as somebody else.
+    session.clearFiles();
     open?.takeMessages();
     if (session.config.signIn === "form" || session.config.signIn === "person") {
       const { valid, why } = await this.checkSession(runtime);

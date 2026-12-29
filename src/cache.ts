@@ -14,9 +14,8 @@ const DROPPED = new Set(["connection", "keep-alive", "transfer-encoding", "conte
 const text = (h: string | string[] | undefined) => (Array.isArray(h) ? h.join(", ") : (h ?? "")).toLowerCase();
 
 /** Whether a page loads this as a part of itself. Browsers leave out Sec-Fetch-Dest on plain HTTP, except on this machine. */
-export function isStatic(url: URL, method: string, headers: Headers): boolean {
+export function isStatic(url: URL, method: string, destination: string): boolean {
   if (method !== "GET") return false;
-  const destination = text(headers["sec-fetch-dest"]);
   return destination ? DESTINATIONS.has(destination) : FILE.test(decode(url.pathname));
 }
 
@@ -58,10 +57,5 @@ export class StaticCache {
       this.kept.delete(oldest);
       this.size -= body.length;
     }
-  }
-
-  clear() {
-    this.kept.clear();
-    this.size = 0;
   }
 }

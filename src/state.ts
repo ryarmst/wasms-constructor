@@ -41,8 +41,8 @@ export class StateSession {
   readonly tokens = new Map<string, string>();
   /** The latest values of the headers named under `lend`, by origin. */
   readonly otherHeaders = new Map<string, Map<string, string>>();
-  /** Static files it has received. */
-  readonly files = new StaticCache();
+  /** Static files it has received. An answer goes to the cache that was in use when it was asked for. */
+  files = new StaticCache();
   private header: Promise<string> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -84,7 +84,12 @@ export class StateSession {
   clear() {
     this.tokens.clear();
     this.otherHeaders.clear();
-    this.files.clear();
+    this.clearFiles();
+  }
+
+  /** A new one, so that an answer still on its way does not get into it. */
+  clearFiles() {
+    this.files = new StaticCache();
   }
 
   forget() {

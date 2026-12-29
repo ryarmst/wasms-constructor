@@ -213,7 +213,7 @@ scope:
 identify:
   headers: { X-Bug-Bounty: my-handle }
   userAgent: bounty/my-handle # comes after the browser's own
-limits: { perSecond: 5, perMinute: 120, total: 2000, writes: 20 }
+limits: { perSecond: 5, filesPerSecond: 10, perMinute: 120, total: 2000, writes: 20 }
 ```
 
 `identify` is added to every request to a target, also to WebSockets and sign-ins, and a page cannot change it. Asset and sign-in hosts do not get it. A scan that borrows a session gets it with the session.
@@ -226,12 +226,13 @@ The rules are the same for public targets as for local ones. The example lets wr
 | --- | --- | --- |
 | `perSecond` | 20 | The whole run. A request over it waits. |
 | `perMinute` | 600 | The whole run. A request waits up to 20 seconds, and is then refused. |
+| `filesPerSecond` | none | Files of a page, see below |
 | `total`, `writes` | 5000, 300 | The whole run |
 | `codes` | 5 | Codes sent to a person, for each State |
 
-Scripts, styles, fonts and images that a page loads do not count, and neither do the scripts and source maps that `analyze` fetches. `status` shows how many there were. **No limit slows them down.** If a program limits every request, this can go over it.
+Scripts, styles, fonts and images that a page loads do not count, and neither do the scripts and source maps that `analyze` fetches. `status` shows how many there were. Nothing slows them down unless you set `filesPerSecond`. Files over it wait, and none is refused. Set it when a program limits every request.
 
-The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
+The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
 
 ## Discover what the traffic does not show
 

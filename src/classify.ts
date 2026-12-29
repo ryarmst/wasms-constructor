@@ -247,6 +247,7 @@ function packets(body: string, version: string | null): string[] | undefined {
     const length = /^(\d{1,9}):/.exec(body.slice(at, at + 10))?.[1];
     if (!length) return undefined;
     at += length.length + 1;
+    if (!Number(length) || at + Number(length) > body.length) return undefined;
     found.push(body.slice(at, at + Number(length)));
     at += Number(length);
   }

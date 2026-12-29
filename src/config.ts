@@ -148,6 +148,8 @@ const Config = z.strictObject({
   limits: z
     .strictObject({
       perSecond: z.number().int().positive().default(20),
+      /** For the files of a page, which count against nothing else. Without it nothing slows them down. */
+      filesPerSecond: z.number().int().positive().optional(),
       perMinute: z.number().int().positive().default(600),
       total: z.number().int().positive().default(5000),
       writes: z.number().int().nonnegative().default(300),

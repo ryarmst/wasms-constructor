@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
+import type { StaticCache } from "./cache.js";
 import { classify } from "./classify.js";
 import { bare, outsideOf, PAUSED, type Policy } from "./policy.js";
 import { pathForms } from "./rules.js";
@@ -33,8 +34,8 @@ export class StateProxy {
   private readonly server: Mockttp;
   private readonly calls = new Map<string, Outcome>();
   private readonly scripts = new Map<string, string>();
-  /** Under which key an answer that is on its way can be kept. */
-  private readonly keep = new Map<string, string>();
+  /** Where an answer that is on its way can be kept. */
+  private readonly keep = new Map<string, { files: StaticCache; key: string; url: URL }>();
   private readonly started = new Map<string, { status: number; statusText: string; headers: Array<{ name: string; value: string }> }>();
   private readonly relays: WebSocketRelay[] = [];
   private readonly gate = new Gate();
@@ -81,9 +82,9 @@ export class StateProxy {
       const script = this.scripts.get(r.id);
       this.scripts.delete(r.id);
       this.started.delete(r.id);
-      const key = this.keep.get(r.id);
+      const keep = this.keep.get(r.id);
       this.keep.delete(r.id);
-      if (key && body?.length) this.state.files.put(key, new URL(key.split("\n")[0]!), r.statusCode, r.headers, body);
+      if (keep && body?.length) keep.files.put(keep.key, keep.url, r.statusCode, r.headers, body);
       if (script && body?.length && r.statusCode === 200 && isScript(mime)) this.recorder.script(this.state.name, script, body);
       const omitted = !body ? "the body could not be decoded" : !body.length && Number(first(r.headers["content-length"])) > 0 ? "the body was too large to record" : undefined;
       this.recorder.end(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers), ended: Date.now(), ...(body ? { body } : {}), ...(omitted ? { omitted } : {}) });
@@ -148,10 +149,11 @@ export class StateProxy {
     const classified = classify({ method: r.method, url, headers: r.headers, body: sent });
     operations = classified.operations;
     // A file that a page loads as a part of itself, or that `analyze` reads. What the agent asks for by name counts and is always sent.
-    const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, r.headers, classified);
+    const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, destination, classified);
     const key = isFile && !call && policy.config.cache ? state.files.key(url, r.headers) : undefined;
+    const { files } = state;
     const fromCache = () => {
-      const kept = key && state.files.get(key);
+      const kept = key && files.get(key);
       if (!kept) return undefined;
       policy.used.cached++;
       this.recorder.log("from-cache", { id: r.id, state: state.name, group, url: r.url });
@@ -163,8 +165,9 @@ export class StateProxy {
       const kept = fromCache();
       if (kept) return kept;
       if (group === "asset") {
-        if (key) this.keep.set(r.id, key);
-        if (isFile) policy.used.files++;
+        const limit = isFile ? await policy.spend(classified, () => state.held(classified), true) : undefined;
+        if (limit) return refuse(limit);
+        if (key) this.keep.set(r.id, { files, key, url });
         for (const h of ["cookie", "authorization"]) delete headers[h];
         if (destination === "script") this.scripts.set(r.id, r.url);
       }
@@ -214,7 +217,7 @@ export class StateProxy {
     const body = await r.body.getDecodedBuffer().catch(() => undefined);
     this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : state.window ? "person" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
     this.scripts.set(r.id, r.url);
-    if (key) this.keep.set(r.id, key);
+    if (key) this.keep.set(r.id, { files, key, url });
     this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: permit.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
     if (call) call.exchange = r.id;
     return { headers };

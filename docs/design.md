@@ -316,9 +316,9 @@ A target has a local address, or it says `public: true` and has a public one. Th
 
 ### Limits and the cache
 
-The limits are for what the application has to work on: pages, calls and messages. Scripts, styles, fonts and images that a page loads as a part of itself are recognised by `Sec-Fetch-Dest`, or on plain HTTP by their file name, and do not count. A page can ask for any read of a target in this way, for example with an image. The rules still hold for it.
+The limits are for what the application has to work on: pages, calls and messages. Scripts, styles, fonts and images that a page loads as a part of itself are recognised by `Sec-Fetch-Dest`, or on plain HTTP by their file name, and do not count. A page can ask for any read of a target in this way, for example with an image. The rules still hold for it. `filesPerSecond` slows these files down for programs that limit every request, and is off by default.
 
-The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A sign-in empties the cache. Files are never shared between States, since a difference between two States is what the model is meant to show.
+The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
 
 A request can wait for a limit. The lent session, the pause, the end of the engagement and the read-only crawl are therefore checked again at the moment it is sent.
 
