@@ -95,6 +95,17 @@ export function textOf(text: Text): string {
     .replace(/(\{\w*\}){2,}/g, (gaps) => /\{\w+\}/.exec(gaps)?.[0] ?? "{}");
 }
 
+/**
+ * An address without its fragment. The parts of `location` are empty here, so its own host leaves `///path` or
+ * `https://:/path`, which becomes `/path`. `//cdn.test/x` is another host.
+ */
+const cleaned = (whole: string) =>
+  whole
+    .split("#")[0]!
+    .replace(/^((https?|wss?):)?\/\/(?=[/:]|$):?/, "")
+    .replace(/^\/\/(?=[\w-]+(\.[\w-]+)+(:\d+)?([/?]|$))/, "https://")
+    .replace(/(^|[^:])\/{2,}/g, "$1/");
+
 /** Two templates that differ only in what their gaps are called are one. */
 export const templateKey = (url: string) => url.replace(/\{[^}]*\}/g, "{}");
 
@@ -278,9 +289,12 @@ class Extraction {
   /** A component that sends files, such as `new FileUploader({ url })` or `<Upload action="/files">`. */
   private upload(n: Node): boolean {
     const { callee, arguments: args } = n;
+    const isNew = n.type === "NewExpression";
     const name = nameOf(callee);
-    const named = n.type === "NewExpression" ? UPLOADER.test(name) : name === "fileupload";
-    for (const given of args.slice(0, 3)) {
+    const named = isNew ? UPLOADER.test(name) : name === "fileupload";
+    // In other calls the settings follow the component, as in `jsx(Upload, { action })`. An object after an address is what a client sends.
+    const isComponent = !isNew && !named && !VERBS.has(name) && (args[0]?.type === "Identifier" || args[0]?.type === "MemberExpression" || args[0]?.value === "form");
+    for (const given of isNew ? args.slice(0, 3) : named ? args.slice(0, 1) : isComponent ? args.slice(1, 2) : []) {
       let config = given;
       if (given.type === "Identifier" && n.type === "NewExpression") {
         this.r.refuel(500);
@@ -531,14 +545,14 @@ class Extraction {
   private page(found: Found, at: Node) {
     for (const u of found.urls) {
       // `${this.service.hostServer}/ftp/x`: what is named like a host stands for the application's own.
-      const whole = textOf(u).trim().replace(/^(https?):\/\/(?=[/:]|$):?/, "").replace(/^\{\w*(host|origin|server|domain|baseurl)\w*\}(?=\/[A-Za-z])/i, "");
+      const whole = textOf(u).trim().replace(/^\{\w*(host|origin|server|domain|baseurl)\w*\}(?=\/[A-Za-z])/i, "");
       // `javascript:`, `mailto:` and the like. An address whose beginning is not known says too little.
       if (/^(?!https?:)[a-z][\w+.-]*:/i.test(whole) || /^[{#?]/.test(whole)) continue;
-      const [before = "", route = ""] = whole.split(/#(.*)/s);
-      const [address = "", search = ""] = before.replace(/([^:/])\/{2,}/g, "$1/").split(/\?(.*)/s);
+      const [, route = ""] = whole.split(/#(.*)/s);
+      const [address = "", search = ""] = cleaned(whole).split(/\?(.*)/s);
       if (!/^\.?\/|^https?:\/\//.test(address) && !SERVED_PAGE.test(address)) continue;
       if (STATIC.test(address) && !/\.html?$/i.test(address)) continue;
-      const url = address.replace(/^\.\//, "/").replace(/^\/\//, "https://") + (/^!?\//.test(route) ? `#${route.split("?")[0]}` : "");
+      const url = address.replace(/^\.\//, "/") + (/^!?\//.test(route) ? `#${route.split("?")[0]}` : "");
       if (!/[A-Za-z]/.test(url.replace(/^https?:\/\/[^/]*/, "").replace(/\{[^}]*\}/g, ""))) continue;
       const query = [...search.matchAll(/(?:^|&)([^=&{}]+)=/g)].map((m) => m[1]!);
       if (this.once("pages", templateKey(url)) && this.out.pages.length < 500) this.out.pages.push({ url, query, at: this.at(at) });
@@ -551,7 +565,7 @@ class Extraction {
     for (const u of found.urls) {
       const whole = textOf(u);
       if (/^(blob|data|about|file|(chrome|moz)[\w-]*):/.test(whole) || (/^[^?{]*$/.test(whole) && STATIC.test(whole))) continue;
-      let [address = "", search = ""] = whole.split("#")[0]!.replace(/^(https?|wss?):\/\/(?=[/:]|$):?/, "").replace(/([^:])\/{2,}/g, "$1/").split(/\?(.*)/s);
+      let [address = "", search = ""] = cleaned(whole).split(/\?(.*)/s);
       // Relative to the page, which for an application with a base address of "." is its root.
       if (address.startsWith("./")) address = address.slice(1);
       const path = address.replace(/^(https?|wss?):\/\/[^/]*/, "");

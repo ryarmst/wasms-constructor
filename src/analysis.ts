@@ -8,7 +8,7 @@ import { readResponse } from "./responses.js";
 
 const ROUTE = "client-side route";
 /** The note of a page that a script sends the browser to. */
-export const OPENED = "opened by a script";
+const OPENED = "opened by a script";
 
 export interface KnownScript {
   url: string;

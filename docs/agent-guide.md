@@ -13,7 +13,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 ## Steps
 
 1. **Look.** Call `status`. Sign in each State that has a sign-in. When a sign-in waits for a person, a person has taken a State over, or a scan has borrowed a session, go on with the other States. After a person hands a State back, `status` lists the requests they sent. Look at the page again before you go on, because its data may have changed.
-2. **Crawl.** Call `crawl` for every State until nothing is waiting. It opens pages and changes nothing. It opens routes behind `#` as well, and confirms the lead when the address stays. That shows that the route exists, and not that the State may use what is on it. It leaves out pages that a script opens and that look like a sign-out. Their leads stay open.
+2. **Crawl.** Call `crawl` for every State until nothing is waiting. It opens pages and changes nothing. It opens routes behind `#` as well, and confirms the lead when the address stays. That shows that the route exists, and not that the State may use what is on it. It leaves out pages that only scripts name and that look like a sign-out. Their leads stay open.
 3. **Save and map.** Call `save_capture`. Import each HAR file with the `wasms` tools and fix what its checks report. The context file beside the HAR has the right State of each entry.
 4. **Analyze.** Call `analyze`. It reads scripts and answers, fetches scripts that were named but not loaded, and adds leads. Read the places it could not work out: often one unknown base address explains many of them.
 5. **Explore.** Use the browser for what a crawler cannot do: forms, checkouts, dialogs, settings. Watch the requests that each step reports.
@@ -28,7 +28,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 | --- | --- |
 | `request`, `GET` | `send_request` with the lead's id. Fill the gaps with values from recorded answers. |
 | `request`, a write | Prefer the browser, which sends what the application expects. Otherwise use `send_request` with ordinary values on data that belongs to the test account. |
-| `request` that sends a file | `send_request` with a `multipart/form-data` body that you write out, holding a small harmless text file. |
+| `request` that sends a file | `send_request` with the header `Content-Type: multipart/form-data; boundary=x1` and a body that you write out, holding a small harmless text file. End every line of it with `\r\n`, or it cannot be read and needs approval. |
 | `page` | `browser_navigate`, as a State that received it |
 | `path` | Only a string from a script. Try it once with `GET`, or skip it. |
 | `fields` | Find the form or option that sends them. |
