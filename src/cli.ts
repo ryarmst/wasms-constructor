@@ -6,7 +6,6 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { addressKind } from "./address.js";
 import { agentFolder, openForAgent } from "./agent.js";
 import { analyze, type KnownScript } from "./analysis.js";
 import type { Approval } from "./approvals.js";
@@ -66,10 +65,6 @@ async function up(file: string, { port, showBrowser, json, runDir, model, engage
   const config = await loadConfig(file);
   const secrets = new FileSecrets(resolve(dirname(file), config.secretsFile));
   const targets = config.scope.targets.map((t) => t.origin);
-  for (const target of targets) {
-    const host = new URL(target).hostname.replace(/^\[|\]$/g, "");
-    if (/^[\d.]+$|:/.test(host) && addressKind(host) !== "local") throw new ConfigError(`${target}: this version works on local test applications only`);
-  }
   const left = model ? exclusionsOf(model, engagement) : undefined;
   if (left) say(`${left.exclusions.length} exclusions from ${model}${left.engagement ? `, Engagement ${plain(left.engagement)}` : ", which has no Engagement"}${left.notes.map((b) => `\n  ${plain(b)}`).join("")}\n`);
   const folder = runDir ? resolve(runDir) : folderOf(file, config.name);

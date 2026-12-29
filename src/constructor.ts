@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
@@ -8,12 +9,14 @@ import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js
 import { hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
 import { classify } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
-import { Dialer, type Lookup } from "./dialer.js";
-import { generalise, Leads, type Lead } from "./leads.js";
+import { addressKind } from "./address.js";
+import { Dialer, systemLookup, type Lookup } from "./dialer.js";
+import { Leads, pageTemplate, routeOf, withoutAnchor, type Lead } from "./leads.js";
 import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
-import { Policy } from "./policy.js";
+import { bare, outsideOf, Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
+import { decide, decode, type Decision } from "./rules.js";
 import { isScript, Recorder, typeOf } from "./recorder.js";
 import { readHtml } from "./responses.js";
 import type { Exclusion } from "./scope.js";
@@ -107,6 +110,10 @@ export class Constructor {
   /** The agent's browser, and the one with the windows for a person, which starts when the first one is needed. */
   private readonly browsers = new Map<"agent" | "windows", Promise<Browser>>();
   private stopping = false;
+  /** Where the application's routes begin, once a page had an address with one behind `#`. */
+  private routeBase: string | undefined;
+  /** Routes that were opened, and as which State. A lead for one may come later. */
+  private readonly routes = new Map<string, string>();
 
   constructor(
     readonly config: Config,
@@ -157,6 +164,17 @@ export class Constructor {
     }
   }
 
+  /** Says at the start what the dialer would refuse later. A name that is not known here yet may be known then. */
+  private async checkAddress({ origin, public: onInternet }: Config["scope"]["targets"][number]) {
+    const host = bare(new URL(origin).hostname);
+    let timer!: NodeJS.Timeout;
+    const addresses = isIP(host) ? [host] : await Promise.race([(this.options.lookup ?? systemLookup)(host).catch(() => []), new Promise<string[]>((done) => (timer = setTimeout(() => done([]), 5000)))]).finally(() => clearTimeout(timer));
+    const kinds = addresses.map(addressKind);
+    if (!kinds.length || kinds.includes(onInternet ? "public" : "local")) return;
+    if (kinds.includes("public")) throw new ConfigError(`${origin} is on the internet (${addresses[0]}). If you may test it there, add \`public: true\` to this target.`);
+    throw new ConfigError(`${origin} has the address ${addresses[0]}, ${onInternet ? "which is not on the internet, and the target says `public: true`" : "which is never connected to"}`);
+  }
+
   /** The tokens stay the same over a restart, so a harness does not have to be set up again. */
   private loadTokens() {
     const file = join(this.folder, "tokens.json");
@@ -170,6 +188,7 @@ export class Constructor {
     const handles = [...new Set(this.config.states.flatMap((s) => s.secret ?? []))];
     const missing = handles.length ? await this.secrets.missing(handles) : [];
     if (missing.length) throw new ConfigError(`no secret named ${missing.join(", ")}`);
+    await Promise.all(this.config.scope.targets.map((t) => this.checkAddress(t)));
     try {
       await this.open();
     } catch (err) {
@@ -311,6 +330,7 @@ export class Constructor {
       const since = Date.now();
       await step(page);
       await this.settle(session.name);
+      this.sawPage(page.url(), session.name);
       const requests = this.recorder.recent.filter((r) => r.state === session.name && r.at >= since).map((r) => r.line);
       const refused = this.policy.refusals.filter((r) => r.state === session.name && r.at >= since).map((r) => `${r.method} ${r.url}: ${r.rule}`);
       return { page: await browser.page(), notes: browser.takeMessages(), requests, refused };
@@ -322,6 +342,16 @@ export class Constructor {
     let quiet = Date.now();
     const held = () => this.policy.approvals.held(state) > 0;
     for (const end = Date.now() + 3000; Date.now() < (held() ? end + 9000 : end) && Date.now() - quiet < 300; await new Promise((r) => setTimeout(r, 50))) if (this.recorder.unsaved(state).open || held()) quiet = Date.now();
+  }
+
+  /** What the address of a page says about routes that no request shows. */
+  private sawPage(address: string, state: string) {
+    const url = URL.canParse(address) ? new URL(address) : undefined;
+    const route = url && this.policy.isTarget(url) ? routeOf(url) : undefined;
+    if (route === undefined) return;
+    this.routeBase ??= url!.href.slice(0, -route.length).replace(url!.search, "");
+    if (this.routes.size < 5000) this.routes.set(address, state);
+    this.leads.opened(address, state);
   }
 
   pageUrl(url: string): string {
@@ -414,12 +444,14 @@ export class Constructor {
     const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), opened: new Map() });
     const notOpened: Crawled["notOpened"] = [];
     const add = (address: string) => {
-      const url = new URL(address, this.origin);
-      url.hash = "";
-      if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, "")))) return;
+      const url = withoutAnchor(new URL(address, this.origin));
+      const route = routeOf(url);
+      if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
       frontier.seen.add(url.href);
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
-      const { action, rule } = this.checkRules("GET", url.href, {}, "");
+      let { action, rule } = this.checkRules("GET", url.href, {}, "");
+      // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
+      if (action === "allow" && route !== undefined) ({ action, rule } = this.checkRoute(new URL(route, url.origin)));
       if (action !== "allow") {
         notOpened.push({ url: url.href, why: rule });
         this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
@@ -431,21 +463,26 @@ export class Constructor {
       session.readOnly = true;
       const since = Date.now();
       const pages: Crawled["pages"] = [];
+      let status = 0;
       try {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
         for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url);
         while (frontier.queue.length && pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
           const url = frontier.queue.shift()!;
-          const { origin, pathname, searchParams } = new URL(url);
-          const kind = `${origin}${generalise(pathname)}?${[...searchParams.keys()].sort()}`;
+          const next = new URL(url);
+          const kind = `${pageTemplate(next)}?${[...next.searchParams.keys()].sort()}`;
           const opened = frontier.opened.get(kind) ?? 0;
           if (opened >= PER_PATTERN) continue;
           frontier.opened.set(kind, opened + 1);
           try {
             const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
+            // Only the route changed, so nothing was loaded and the page draws itself again.
+            if (!response) await new Promise((r) => setTimeout(r, 300));
+            else status = response.status();
             await this.settle(session.name);
-            pages.push({ url: page.url(), status: response?.status() ?? 0, title: await page.title() });
+            this.sawPage(page.url(), session.name);
+            pages.push({ url: page.url(), status, title: await page.title() });
             for (const frame of page.frames()) if (/^https?:/.test(frame.url())) for (const link of readHtml(await frame.content(), frame.url()).links) add(link);
           } catch (err) {
             // A download ends a navigation with an error, and was recorded all the same.
@@ -537,12 +574,21 @@ export class Constructor {
     return fetched;
   }
 
-  private readAll(): Promise<Analysis> {
+  private async readAll(): Promise<Analysis> {
     const scripts = this.recorder.scriptIndex().map((s): KnownScript => {
       const map = this.recorder.scriptFile(s.hash, "map");
       return { url: s.url, states: s.states, source: readFileSync(this.recorder.scriptFile(s.hash, "js"), "utf8"), ...(existsSync(map) ? { map: readFileSync(map, "utf8") } : {}) };
     });
-    return analyze({ scripts, exchanges: this.recorder.exchanges(), origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads });
+    const found = await analyze({ scripts, exchanges: this.recorder.exchanges(), origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, routeBase: this.routeBase });
+    for (const [address, state] of this.routes) this.leads.opened(address, state);
+    return found;
+  }
+
+  /** What the exclusions and the rules say about a route, read as if it were a path. `paths` of the scope are about requests. */
+  private checkRoute(url: URL): Pick<Decision, "action" | "rule"> {
+    const classified = classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) });
+    const excluded = this.policy.scope.excluded({ url, classified });
+    return excluded ? { action: "refuse", rule: outsideOf(excluded) } : decide(this.policy.rules, { method: "GET", url, classified });
   }
 
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {
@@ -615,7 +661,7 @@ export class Constructor {
       (err: Error) => {
         session.session = "failed";
         // Playwright's messages repeat what was typed into a field.
-        session.detail = typed.reduce((text, v) => (v ? text.replaceAll(v, "***") : text), err.message.split("\n")[0]!);
+        session.detail = typed.reduce((text, v) => (v ? text.replaceAll(v, "***") : text), err.message.split("\n")[0]!) + (config.signIn === "person" ? "" : this.refusedMeanwhile(session));
       },
     ).then(() => {
       over();
@@ -626,6 +672,19 @@ export class Constructor {
     let timer!: NodeJS.Timeout;
     const slow = new Promise<{ done: false }>((done) => (timer = setTimeout(() => done({ done: false }), 40_000)));
     return { flow, needsPerson, first: Promise.race([flow, needsPerson, slow]).finally(() => clearTimeout(timer)) };
+  }
+
+  /** What a rule or the scope held back while a sign-in was running, which is often why it failed. */
+  private refusedMeanwhile({ name, signInSince }: StateSession): string {
+    const counts = new Map<string, number>();
+    for (const r of this.policy.refusals) {
+      if (r.state !== name || r.at < signInSince) continue;
+      // The page chooses the host, so its name is not repeated here.
+      const rule = r.rule.includes("is not in scope") ? "a host that is not in scope" : r.rule;
+      counts.set(rule, (counts.get(rule) ?? 0) + 1);
+    }
+    const shown = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([rule, n]) => `${rule}${n > 1 ? ` ${n} times` : ""}`);
+    return shown.length ? `. Refused meanwhile: ${shown.join("; ")}` : "";
   }
 
   /** Fills in the login form with the State's secret. */
@@ -643,14 +702,14 @@ export class Constructor {
     // A new sign-in starts without the old session.
     const browser = await this.browserOf(runtime);
     await browser.context.clearCookies();
-    session.tokens.clear();
-    session.otherHeaders.clear();
+    session.clear();
     await signInWithForm({
       state: session,
       browser,
       loginUrl: new URL(config.loginUrl, this.origin).href,
       secret,
       typed,
+      refused: (url) => this.policy.refusals.some((r) => r.state === session.name && r.at >= session.signInSince && r.url === url),
       code: async (page, attempt) => {
         const given = await ask("code", new URL(page.url()).host, attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", duration(config.code!.validFor));
         return given.ok ? given.value.trim() : undefined;
@@ -860,8 +919,7 @@ export class Constructor {
   private async discard(runtime: Runtime) {
     const { session, browser } = runtime;
     delete runtime.browser;
-    session.tokens.clear();
-    session.otherHeaders.clear();
+    session.clear();
     session.session = "none";
     session.detail = "";
     delete session.signedInAt;

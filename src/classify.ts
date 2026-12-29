@@ -217,6 +217,42 @@ function tryJson(text: string): unknown {
   }
 }
 
+/**
+ * Whether an address is that of an Engine.IO server, the layer below Socket.IO. A server elsewhere would read the
+ * same text as something else, so it has to be the path that the library uses unless it is told otherwise.
+ */
+export const isEngineIo = (url: URL) => /\/(socket|engine)\.io\/?$/.test(url.pathname) && url.searchParams.has("EIO");
+
+/** Reads one Engine.IO packet. Returns undefined when it is not one that is known here. */
+function packet(reader: Reader, text: string): RequestKind | undefined {
+  // Closing, ping, pong, the change from polling to a WebSocket, and nothing at all.
+  if (/^([12356]|[23]probe)$/.test(text)) return "read";
+  // A message of Socket.IO: its type, a namespace, the number of an answer, and JSON.
+  const [, type, , json = ""] = /^4([0-4])(\/[^,]*,?)?(?:\d*)([[{"][\s\S]*)?$/.exec(text) ?? [];
+  if (type === undefined) return undefined;
+  const value = json ? tryJson(json) : undefined;
+  if (json && value === undefined) return undefined;
+  if (value !== undefined) reader.json(value, false, false);
+  // Joining and leaving a namespace, also with a token, is part of connecting.
+  if (type === "0" || type === "1") return "read";
+  if (type === "2" && Array.isArray(value) && typeof value[0] === "string") reader.operations.push(value[0]);
+  return value === undefined ? undefined : "write";
+}
+
+/** The packets of one POST, when the connection has not become a WebSocket yet. */
+function packets(body: string, version: string | null): string[] | undefined {
+  if (version !== "3") return body.split("\x1e");
+  const found: string[] = [];
+  for (let at = 0; at < body.length; ) {
+    const length = /^(\d{1,9}):/.exec(body.slice(at, at + 10))?.[1];
+    if (!length) return undefined;
+    at += length.length + 1;
+    found.push(body.slice(at, at + Number(length)));
+    at += Number(length);
+  }
+  return found;
+}
+
 const one = (h: string | string[] | undefined) => (Array.isArray(h) ? h.join(", ") : (h ?? ""));
 
 function readBody(reader: Reader, body: Buffer, contentType: string, graphqlPath: boolean) {
@@ -260,12 +296,15 @@ export function classify(request: RequestFacts): Classified {
     if (graphqlPath && name === "variables") reader.json(tryJson(value), false, false);
   }
   for (const h of OVERRIDES) if (request.headers[h]) reader.methods.push(one(request.headers[h]));
+  const method = request.method.toUpperCase();
+  // Only what such a server gets with every request of a page: it must not make another kind of request look harmless.
+  const engineIo = method === "POST" && isEngineIo(request.url) && request.body && !request.body.includes(0) && !reader.methods.length ? packets(request.body.toString("utf8"), request.url.searchParams.get("EIO"))?.map((p) => packet(reader, p)) : undefined;
+  if (engineIo?.length && engineIo.every((k) => k !== undefined)) return result(reader, new Set<RequestKind>(engineIo), method);
   if (request.body === undefined) reader.cannotRead("a body too large to read, or in an unknown encoding");
   else readBody(reader, request.body, one(request.headers["content-type"]), graphqlPath);
   reader.finish(graphqlPath);
 
   const kinds = new Set<RequestKind>();
-  const method = request.method.toUpperCase();
   if (reader.graphql.length && (method === "POST" || SAFE.has(method))) for (const g of reader.graphql) kinds.add(g);
   else {
     kinds.add(ofMethod(method));
@@ -281,9 +320,11 @@ export function classify(request: RequestFacts): Classified {
 }
 
 /** One message a client sends over a WebSocket. */
-export function classifyMessage(data: Buffer, isBinary: boolean): Classified {
+export function classifyMessage(data: Buffer, isBinary: boolean, engineIo = false): Classified {
   const reader = new Reader();
   const text = data.toString("utf8").trim();
+  const known = engineIo && !isBinary ? packet(reader, text) : undefined;
+  if (known) return result(reader, new Set<RequestKind>([known]), "MESSAGE");
   if (isBinary) reader.cannotRead("a binary message");
   // Socket.IO puts a numeric packet type before the JSON; a number alone is a ping or pong.
   else if (!/^\d{0,4}$/.test(text)) {

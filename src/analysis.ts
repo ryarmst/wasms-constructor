@@ -6,6 +6,8 @@ import { pattern, type Leads, type NewLead } from "./leads.js";
 import { typeOf, type Exchange } from "./recorder.js";
 import { readResponse } from "./responses.js";
 
+const ROUTE = "client-side route";
+
 export interface KnownScript {
   url: string;
   source: string;
@@ -33,7 +35,7 @@ export function factsOf(e: Exchange) {
   return classify({ method: e.method, url: new URL(e.url), headers, body: e.requestBody ?? Buffer.alloc(0) });
 }
 
-export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchange[]; origin: string; isTarget: (url: URL) => boolean; leads: Leads; within?: number }): Promise<Analysis> {
+export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchange[]; origin: string; isTarget: (url: URL) => boolean; leads: Leads; within?: number; routeBase?: string | undefined }): Promise<Analysis> {
   const { scripts, exchanges, origin, isTarget, leads } = input;
   const found = await extractScripts(scripts.map(({ url, source }) => ({ url, source })), input.within);
   const byUrl = new Map(scripts.map((s) => [s.url.split(/[?#]/)[0]!, s]));
@@ -75,7 +77,10 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   if (base !== undefined) for (const l of leads.all) if (l.baseUnknown && l.kind === "request") leads.rebase(l.id, `${origin}${base}${l.url}`, `the traffic shows that ${base || "/"} comes first`);
 
   for (const p of found.paths) add({ kind: "path", url: origin + p.path, states: statesOf([p.at]), from: [{ how: "script", where: where(p.at) }] });
-  for (const r of found.routes) add({ kind: "page", method: "GET", url: origin + r.path.replace(/:(\w+)[?*+]?(\([^)]*\))?/g, "{$1}"), states: statesOf([r.at]), from: [{ how: "script", where: where(r.at) }], note: "client-side route" });
+  // The scripts do not say whether a route follows the host or a `#`. The addresses that pages had do.
+  const routeBase = input.routeBase ?? leads.routeBase ?? origin;
+  if (routeBase !== origin) for (const l of leads.all) if (l.note === ROUTE && !l.url.includes("#") && l.url.startsWith(`${origin}/`)) leads.rebase(l.id, routeBase + l.url.slice(origin.length), ROUTE);
+  for (const r of found.routes) add({ kind: "page", method: "GET", url: routeBase + r.path.replace(/:(\w+)[?*+]?(\([^)]*\))?/g, "{$1}"), states: statesOf([r.at]), from: [{ how: "script", where: where(r.at) }], note: ROUTE });
   const graphqlUrl = real.find((e) => factsOf(e).operations.length)?.url.split("?")[0] ?? `${origin}/graphql`;
   for (const o of found.operations) for (const field of o.fields.slice(0, 20)) add({ kind: "operation", method: "POST", url: graphqlUrl, operation: field, states: statesOf([o.at]), from: [{ how: "script", where: where(o.at) }], note: `${o.type}${o.name ? ` ${o.name}` : ""}` });
 

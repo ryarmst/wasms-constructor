@@ -5,11 +5,11 @@ import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import { WebSocket, WebSocketServer } from "ws";
-import { classify, classifyMessage } from "./classify.js";
+import { classify, classifyMessage, isEngineIo } from "./classify.js";
 import type { Dialer } from "./dialer.js";
 import { bare, PAUSED, type Policy } from "./policy.js";
 import type { Recorder } from "./recorder.js";
-import { LENT, type StateSession } from "./state.js";
+import { LENT, READ_ONLY, type StateSession } from "./state.js";
 
 const MAX_MESSAGE = 16 * 1024 * 1024;
 const LOGGED = 10_000;
@@ -59,13 +59,14 @@ export class WebSocketRelay {
     const decision = await policy.permit({ state: state.name, method: "GET", url, headers: request.headers, body: Buffer.alloc(0), classified: facts, how: state.how }, !state.readOnly, state.window);
     if (!decision.allowed) return refuse(decision.rule, true);
     const credential = state.config.signIn === "static" ? await state.staticHeader().catch((err: Error) => err) : undefined;
-    const limit = credential instanceof Error ? credential.message : await policy.spend(facts);
+    const limit = credential instanceof Error ? credential.message : await policy.spend(facts, () => state.held(facts));
     if (limit) {
       decision.undo();
       return refuse(limit, true);
     }
 
     const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => !/^(connection|upgrade|sec-websocket-.*|proxy-.*)$/.test(name)));
+    policy.identify(headers);
     if (typeof credential === "string") headers[state.config.header.toLowerCase()] = credential;
     const protocols = (request.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim()).filter(Boolean);
     const upstream = new WebSocket(url, protocols, { headers: headers as Record<string, string>, agent: this.agent(url), maxPayload: MAX_MESSAGE, followRedirects: false });
@@ -100,9 +101,9 @@ export class WebSocketRelay {
       client.on("message", (raw, isBinary) => {
         const data = raw as Buffer;
         turn = turn.then(async () => {
-          const message = classifyMessage(data, isBinary);
-          const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: "the State is read-only during a crawl" } : policy.paused || state.lent ? { allowed: false as const, rule: policy.paused ? PAUSED : LENT } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly, state.window);
-          const why = d.allowed ? await policy.spend(message) : d.rule;
+          const message = classifyMessage(data, isBinary, isEngineIo(url));
+          const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: READ_ONLY } : policy.paused || state.lent ? { allowed: false as const, rule: policy.paused ? PAUSED : LENT } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly, state.window);
+          const why = d.allowed ? await policy.spend(message, () => state.held(message)) : d.rule;
           if (why && d.allowed) d.undo();
           if (why) return policy.refuse({ id: randomUUID(), state: state.name, method: "MESSAGE", url: url.href, rule: why }, "target");
           record("client", data, isBinary, d.rule);

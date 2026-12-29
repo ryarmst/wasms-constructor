@@ -61,6 +61,21 @@ export function generalise(pathname: string): string {
     .join("/");
 }
 
+/** The route in an address such as `/app#/orders?page=2`, which the page reads and no request shows: `/orders?page=2`. */
+export const routeOf = (url: URL): string | undefined => /^#!?(\/.*)$/.exec(url.hash)?.[1];
+
+/** Removes what follows `#`, unless it is a route. Any other is a place on the same page. */
+export function withoutAnchor(url: URL): URL {
+  if (routeOf(url) === undefined) url.hash = "";
+  return url;
+}
+
+/** The kind of page behind an address, as a lead names it. */
+export function pageTemplate(url: URL): string {
+  const route = routeOf(url);
+  return `${url.origin}${generalise(url.pathname)}${route === undefined ? "" : `${url.hash.slice(0, -route.length)}${generalise(route.split("?")[0]!)}`}`;
+}
+
 /** Leads, kept as one line per change. */
 export class Leads {
   private readonly leads = new Map<string, Lead>();
@@ -122,14 +137,16 @@ export class Leads {
   }
 
   private matching(seen: Pick<Seen, "method" | "url" | "operations">): Lead[] {
-    const { origin, pathname } = new URL(seen.url);
+    const url = new URL(seen.url);
+    const { origin, pathname } = url;
+    const route = routeOf(url) === undefined ? "" : url.hash.split("?")[0]!;
     return this.all.filter((l) => {
       if (l.kind === "operation") return seen.operations.includes(l.operation ?? "");
       if (l.kind === "fields") return false;
       if (l.method && l.method !== seen.method) return false;
       let re = this.patterns.get(l.id);
       if (!re) this.patterns.set(l.id, (re = pattern(l)));
-      return re.test(l.baseUnknown ? pathname : origin + pathname);
+      return re.test(l.baseUnknown ? pathname : origin + pathname + route);
     });
   }
 
@@ -149,6 +166,21 @@ export class Leads {
         if (lead.note !== note || lead.status !== "open") this.settle(lead.id, "open", undefined, note);
       }
     }
+  }
+
+  /** A page that was shown under an address with a route. No request tells of that. */
+  opened(address: string, state: string) {
+    if (routeOf(new URL(address)) === undefined) return;
+    for (const lead of this.matching({ method: "GET", url: address, operations: [] })) if (lead.kind === "page" && lead.status === "open") this.settle(lead.id, "confirmed", "the page", `opened as ${state}, and the address stayed`);
+  }
+
+  /** Where the routes of an application begin that keeps them behind `#`, such as `http://host/app#`. */
+  get routeBase(): string | undefined {
+    for (const l of this.all) {
+      const base = l.kind === "page" && l.from.some((f) => f.how !== "script") ? /^[^#]*#!?(?=\/)/.exec(l.url)?.[0] : undefined;
+      if (base) return base;
+    }
+    return undefined;
   }
 
   refused(seen: Pick<Seen, "method" | "url" | "operations">, rule: string) {

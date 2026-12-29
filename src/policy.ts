@@ -2,6 +2,7 @@ import { Approvals, type Approval, type Asked, type Outcome } from "./approvals.
 import type { Classified } from "./classify.js";
 import type { Config, RuleConfig } from "./config.js";
 import type { Reach } from "./dialer.js";
+import { isStatic } from "./cache.js";
 import { decide, portOf, type Decision } from "./rules.js";
 import type { Recorder } from "./recorder.js";
 import { Scope, type Exclusion, type ScopeVerdict } from "./scope.js";
@@ -32,7 +33,8 @@ export const outsideOf = (v: ScopeVerdict) => `${v.layer === "model" ? "excluded
 export class Policy {
   readonly refusals: Refusal[] = [];
   readonly refusedHosts = new Map<string, number>();
-  readonly used = { total: 0, writes: 0 };
+  /** `files` were sent and `cached` were not. Neither counts against a limit. */
+  readonly used = { total: 0, writes: 0, files: 0, cached: 0 };
   scope: Scope;
   /** The rules of this run. They begin as those of the configuration, which is never rewritten. */
   rules: readonly RuleConfig[];
@@ -45,7 +47,7 @@ export class Policy {
   readonly addedAssets = new Set<string>();
   readonly wantedAssets = new Map<string, { count: number; example: string; state: string; refused?: true }>();
   private recent: number[] = [];
-  private readonly targets: Array<{ host: string; port: number; secure: boolean }>;
+  private readonly targets: Array<{ host: string; port: number; secure: boolean; public: boolean }>;
 
   /** Called for each refused request. */
   onRefuse: (refusal: Omit<Refusal, "at">, operations: string[]) => void = () => {};
@@ -69,7 +71,7 @@ export class Policy {
     );
     this.scope = new Scope(config.scope, fromModel);
     this.rules = [...config.rules];
-    this.targets = config.scope.targets.map((t) => new URL(t.origin)).map((u) => ({ host: bare(u.hostname), port: portOf(u), secure: u.protocol === "https:" }));
+    this.targets = config.scope.targets.map((t) => ({ u: new URL(t.origin), t })).map(({ u, t }) => ({ host: bare(u.hostname), port: portOf(u), secure: u.protocol === "https:", public: t.public }));
   }
 
   /** Whether a host is one of the targets. Its paths and exclusions are checked by `decide`. */
@@ -81,7 +83,8 @@ export class Policy {
   /** For the dialer, which knows only a host and a port. */
   reach(host: string, port: number): Reach {
     host = bare(host).toLowerCase();
-    if (this.targets.some((t) => t.host === host && t.port === port)) return "target";
+    const target = this.targets.filter((t) => t.host === host && t.port === port);
+    if (target.length) return target.some((t) => t.public) ? "external" : "local";
     if (this.config.scope.localSignIn.includes(host)) return "local";
     return this.config.scope.signIn.includes(host) || this.isAssetHost(host) ? "external" : "refuse";
   }
@@ -135,19 +138,53 @@ export class Policy {
     this.rulesVersion++;
   }
 
-  /** Counts a request against the limits. Waits when the minute is full. Returns the limit that refuses it, if one does. */
-  async spend(classified: Classified): Promise<string | undefined> {
+  /** Whether a page loads this as a part of itself. It does not count against the limits. */
+  isFile(method: string, url: URL, headers: Parameters<typeof isStatic>[2], classified: Classified): boolean {
+    return classified.kinds.has("read") && isStatic(url, method, headers);
+  }
+
+  /** Adds what tells the application whose requests these are. */
+  identify<T>(headers: Record<string, T | string>) {
+    this.identifyHeaders(headers);
+    if (this.config.identify.userAgent) headers["user-agent"] = this.userAgent(String(headers["user-agent"] ?? ""));
+  }
+
+  identifyHeaders<T>(headers: Record<string, T | string>) {
+    for (const [name, value] of Object.entries(this.config.identify.headers)) headers[name.toLowerCase()] = value;
+  }
+
+  userAgent(browser: string): string {
+    return `${browser} ${this.config.identify.userAgent ?? ""}`.trim();
+  }
+
+  /** Nothing goes out any more, whatever it is. */
+  private get stopped(): string | undefined {
+    return this.scope.ended ? `out of scope: the engagement ended at ${this.scope.config.until}` : this.paused ? PAUSED : undefined;
+  }
+
+  /**
+   * Counts a request against the limits. Waits when the second or the minute is full. Returns the limit that refuses it, if one does.
+   * `held` is asked at the last moment, since what was true before the wait may have changed.
+   */
+  async spend(classified: Classified, held: () => string | undefined, isFile = false): Promise<string | undefined> {
     const { limits } = this.config;
+    if (isFile) {
+      const why = this.stopped ?? held();
+      if (!why) this.used.files++;
+      return why;
+    }
     const writes = !classified.kinds.has("read");
-    const full = () => (this.scope.ended ? `out of scope: the engagement ended at ${this.scope.config.until}` : this.paused ? PAUSED : this.used.total >= limits.total ? `limit of ${limits.total} requests reached` : writes && this.used.writes >= limits.writes ? `limit of ${limits.writes} writes reached` : undefined);
+    const full = () => (this.stopped ?? held() ?? (this.used.total >= limits.total ? `limit of ${limits.total} requests reached` : writes && this.used.writes >= limits.writes ? `limit of ${limits.writes} writes reached` : undefined));
     for (const deadline = Date.now() + 20_000; ; ) {
       const now = Date.now();
       this.recent = this.recent.filter((t) => t > now - 60_000);
       const reached = full();
       if (reached) return reached;
-      if (this.recent.length < limits.perMinute) break;
-      const wait = this.recent[0]! + 60_000 - now;
-      if (now + wait > deadline) return `limit of ${limits.perMinute} requests a minute reached; try again in ${Math.ceil(wait / 1000)} seconds`;
+      // How long until the oldest of the last n requests has left the window.
+      const [minute, second] = ([[limits.perMinute, 60_000], [limits.perSecond, 1000]] as const).map(([n, window]) => (this.recent.length < n ? 0 : this.recent.at(-n)! + window - now));
+      const wait = Math.max(minute!, second!);
+      if (wait <= 0) break;
+      if (now + wait > deadline) return `limit of ${minute! >= second! ? `${limits.perMinute} requests a minute` : `${limits.perSecond} requests a second`} reached; try again in ${Math.ceil(wait / 1000)} seconds`;
       await new Promise((r) => setTimeout(r, wait + 5));
     }
     this.recent.push(Date.now());

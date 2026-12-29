@@ -110,3 +110,32 @@ describe("WebSocket messages", () => {
     ["binary", Buffer.from("x"), "opaque+write"],
   ])("%s", (_, message, expected) => expect(kind(message)).toBe(expected));
 });
+
+describe("Socket.IO", () => {
+  const IO = "/socket.io/?EIO=4&transport=polling&sid=x";
+  const kind = (body: string, path = IO) => {
+    const c = classify(facts({ path, type: "text/plain;charset=UTF-8", body }));
+    return [...c.kinds].sort().join("+") + (c.operations.length ? ` ${c.operations}` : "");
+  };
+  it.each<[string, string, string, string?]>([
+    ["joining", "40", "read"],
+    ["joining a namespace with a token", '40/admin,{"token":"x"}', "read"],
+    ["a pong", "3", "read"],
+    ["an event", '42["update",{"a":1}]', "write update"],
+    ["an event that wants an answer", '42/shop,7["buy",1]', "write buy"],
+    ["a pong and an event", '3\x1e42["buy"]', "write buy"],
+    ["a pong and something else", "3\x1eDROP", "opaque+write"],
+    ["an event that is not JSON", "42[buy", "opaque+write"],
+    ["the older form", "2:40", "read", "/socket.io/?EIO=3&sid=x"],
+    ["the older form, twice", '1:313:42["buy",12]', "write buy", "/socket.io/?EIO=3&sid=x"],
+    ["the older form with a wrong length", "x:40", "opaque+write", "/socket.io/?EIO=3&sid=x"],
+    ["the same text elsewhere", "40", "opaque+write", "/api/run"],
+    ["the same text without a version", "40", "opaque+write", "/socket.io/"],
+  ])("%s", (_, body, expected, path) => expect(kind(body, path)).toBe(expected));
+
+  it("reads the fields of an event, so that a rule about them holds", () => {
+    expect(rule({ path: IO, type: "text/plain", body: '42["save",{"user":{"isAdmin":true}}]' })).toBe("ask: no identity changes");
+    expect(classifyMessage(Buffer.from('42["save",{"role":1}]'), false, true).fields).toContain("role");
+    expect([...classifyMessage(Buffer.from("40/admin,"), false, true).kinds]).toEqual(["read"]);
+  });
+});

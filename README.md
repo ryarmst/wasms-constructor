@@ -2,7 +2,7 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1, C2 and C3 are built, except computed sign-in. **It works on local test applications only:** `up` still refuses targets with public addresses.
+The [design](docs/design.md) explains why it is built this way. Phases C1, C2 and C3 are built, except computed sign-in. It was tried on local test applications only. A target on the internet has to be [marked as one](#test-an-application-on-the-internet).
 
 ## Run it
 
@@ -111,7 +111,7 @@ A loan lasts 15 minutes unless `minutes` says otherwise (at most 240), and never
 
 Returning without `session` works only if `checkUrl` shows that the old session is still good. Otherwise the State has to sign in again. The same happens when a loan runs out, when a person takes the State back on the page, and when the constructor stops.
 
-The scan's own requests do not pass through this proxy. The rules, the limits and **Pause** do not reach them, so the scan needs a scope check of its own.
+The scan's own requests do not pass through this proxy. The rules, the limits and **Pause** do not reach them, so the scan needs a scope check of its own. It should send the headers and the user agent it was lent.
 
 ## Keep the agent inside
 
@@ -202,13 +202,44 @@ Earlier versions had `targets`, `signIn`, `assets` and `unlistedAssets` at the t
 
 Another program can pass the engagement on standard input with `up -`. The run folder is then `runs/<name>` in the current folder, and `answer`, `approve` and `requests` take that folder in place of the file. An *always allow* rule is then not stored. That program finds it in the log as `rule-always`, and in `alwaysRules` of `GET /state`.
 
+## Test an application on the internet
+
+A target needs a local address unless it says `public: true`. With that, it needs a public address, so its name cannot lead into your own network. `up` checks this at the start, and the proxy checks it for every connection.
+
+```yaml
+scope:
+  targets: [{ origin: "https://app.example.com", public: true }]
+  unlistedAssets: ask
+identify:
+  headers: { X-Bug-Bounty: my-handle }
+  userAgent: bounty/my-handle # comes after the browser's own
+limits: { perSecond: 5, perMinute: 120, total: 2000, writes: 20 }
+```
+
+`identify` is added to every request to a target, also to WebSockets and sign-ins, and a page cannot change it. Asset and sign-in hosts do not get it. A scan that borrows a session gets it with the session.
+
+The rules are the same for public targets as for local ones. The example lets writes through without asking, so change *other writes* to `ask` before you use it on an application that other people use, and run the agent in the [container](#keep-the-agent-inside).
+
+## Limits and the cache
+
+| Setting | Default | Holds for |
+| --- | --- | --- |
+| `perSecond` | 20 | The whole run. A request over it waits. |
+| `perMinute` | 600 | The whole run. A request waits up to 20 seconds, and is then refused. |
+| `total`, `writes` | 5000, 300 | The whole run |
+| `codes` | 5 | Codes sent to a person, for each State |
+
+Scripts, styles, fonts and images that a page loads do not count, and neither do the scripts and source maps that `analyze` fetches. `status` shows how many there were. **No limit slows them down.** If a program limits every request, this can go over it.
+
+The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
+
 ## Discover what the traffic does not show
 
 The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is the whole method, and the server also offers it as the prompt `guide`.
 
 | Tool | Does |
 | --- | --- |
-| `crawl` | Opens links as a State. Clicks nothing, sends no form, and the State is read-only meanwhile. |
+| `crawl` | Opens links as a State, also routes behind `#` such as `/#/orders`. Clicks nothing, sends no form, and the State is read-only meanwhile. |
 | `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
 
@@ -239,6 +270,7 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 
 ## Limits of this version
 
+- No target on the internet has been tried yet. The tests stand in for one with a public address that leads to a local server.
 - An approval in the browser that comes after the 8 seconds does not repeat the click. The agent has to repeat the step.
 - A browser or Burp extension has no token of its own yet.
 - A person cannot sign in with a passkey or from another machine. Computed sign-in is not built.
@@ -255,6 +287,6 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), `test/real.test.ts` public targets, limits, the cache and routes behind `#`, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
 
 Without a display, `test/window.test.ts` opens its windows hidden. To test it with real ones there, run it through `xvfb-run`.

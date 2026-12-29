@@ -1,3 +1,5 @@
+import { StaticCache } from "./cache.js";
+import type { Classified } from "./classify.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { StateConfig } from "./config.js";
 import type { StateSecrets } from "./secrets.js";
@@ -39,6 +41,8 @@ export class StateSession {
   readonly tokens = new Map<string, string>();
   /** The latest values of the headers named under `lend`, by origin. */
   readonly otherHeaders = new Map<string, Map<string, string>>();
+  /** Static files it has received. */
+  readonly files = new StaticCache();
   private header: Promise<string> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -66,6 +70,21 @@ export class StateSession {
       if (this.header === pending) this.header = undefined;
     });
     return (this.header = pending);
+  }
+
+  /** Why a request must not go out now, although it was allowed. It may have waited since for a person or for a limit. */
+  held(classified: Classified, { url, isCheck = false }: { url?: URL; isCheck?: boolean } = {}): string | undefined {
+    if (this.lent && !isCheck) return LENT;
+    if (!this.readOnly || classified.kinds.has("read")) return undefined;
+    // Without the refresh of its token the State would be signed out in the middle of a crawl.
+    return url && new RegExp(this.config.refreshRequests, "i").test(url.pathname) ? undefined : READ_ONLY;
+  }
+
+  /** Before a sign-in: nothing of the old session may be used or shown in the new one. */
+  clear() {
+    this.tokens.clear();
+    this.otherHeaders.clear();
+    this.files.clear();
   }
 
   forget() {
@@ -118,4 +137,5 @@ export class StateSession {
   }
 }
 
+export const READ_ONLY = "the State is read-only during a crawl";
 export const LENT = "the session of this State is lent to a scan";

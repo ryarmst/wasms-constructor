@@ -159,7 +159,7 @@ describe("a loan", () => {
 
   it("does not break the session of a page that sends without a pause", async () => {
     app.busyPage = true;
-    await open(undefined, undefined, "limits: { perMinute: 5000 }");
+    await open(undefined, undefined, "limits: { perSecond: 5000, perMinute: 5000 }");
     for (let i = 0; i < 3; i++) {
       await c.inPage("Alice", "test", (p) => p.goto(`${app.origin}/login`));
       if (i) await c.inPage("Alice", "test", (p) => p.goto(`${app.origin}/`));
@@ -316,7 +316,7 @@ describe("a loan", () => {
   }, 20_000);
 
   it("lets nothing of a worker out from the start of a loan to its end", async () => {
-    await open(undefined, undefined, "limits: { perMinute: 5000 }");
+    await open(undefined, undefined, "limits: { perSecond: 5000, perMinute: 5000 }");
     await c.signIn("Alice");
     await c.inPage("Alice", "test", (p) => p.evaluate(async () => { await navigator.serviceWorker.register("/sw.js"); (await navigator.serviceWorker.ready).active!.postMessage("go"); }));
     expect(app.worker).toBeGreaterThan(0);
@@ -331,6 +331,32 @@ describe("a loan", () => {
     expect(await api("/loans/return", { id: loan.id, session: session2 })).toMatchObject({ valid: true });
     expect(refused()).toBeGreaterThan(before);
     expect(atEnd).toBe(seen);
+  }, 30_000);
+
+  it("tells the scan how to say whose requests it sends", async () => {
+    await open(undefined, undefined, 'identify: { headers: { X-Bug-Bounty: "tester 7" }, userAgent: "bounty/7" }');
+    await c.signIn("Alice");
+    const { loan, session } = await api("/loans", { state: "Alice" });
+    expect(session).toMatchObject({ headers: { [app.origin]: { "x-bug-bounty": "tester 7" } }, userAgent: expect.stringMatching(/^Mozilla.* bounty\/7$/) });
+    // It comes back with the rest, and is no part of the session.
+    expect(await api("/loans/return", { id: loan.id, session: { cookies: session!.cookies, headers: session!.headers } })).toMatchObject({ valid: true, ignored: [] });
+  }, 20_000);
+
+  it("holds back what of a worker waited for a limit when the loan began", async () => {
+    await open(undefined, undefined, "limits: { perSecond: 4 }");
+    await c.signIn("Alice");
+    await c.inPage("Alice", "test", (p) => p.evaluate(async () => { await navigator.serviceWorker.register("/sw.js"); (await navigator.serviceWorker.ready).active!.postMessage("go"); }));
+    await until(() => app.worker > 0);
+    const borrowing = api("/loans", { state: "Alice" });
+    await until(() => alice().lent);
+    // Those that were sent, and not those that arrived: one may have been on its way.
+    const sent = () => log().split("\n").filter((l) => l.includes('"type":"request"') && l.includes("/worker\"")).length;
+    const before = sent();
+    expect(before).toBeGreaterThan(0);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(sent()).toBe(before);
+    expect(c.policy.refusals.at(-1)).toMatchObject({ rule: "the session of this State is lent to a scan" });
+    await borrowing;
   }, 30_000);
 
   it("is over when taking it back is answered", async () => {

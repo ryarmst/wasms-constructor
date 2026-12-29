@@ -175,11 +175,12 @@ describe("beyond single requests", () => {
 
 describe("addresses", () => {
   it("refuses hosts by the address they resolve to", async () => {
-    const names: Record<string, string[]> = { "metadata.test": ["::ffff:169.254.169.254"], "inside.test": ["127.0.0.1"], "moved.test": ["93.184.215.14"] };
+    const names: Record<string, string[]> = { "metadata.test": ["::ffff:169.254.169.254"], "inside.test": ["127.0.0.1"], "moved.test": ["127.0.0.1"] };
     const port = outside.port;
     const strict = await started(config(app, "", undefined, `targets: [{ origin: "${app.origin}" }, { origin: "http://moved.test:${port}" }], assets: [inside.test, metadata.test]`), {}, { lookup: async (h) => names[h] ?? [] });
+    names["moved.test"] = ["93.184.215.14"];
     try {
-      // moved.test is a target whose name now points at a public address.
+      // moved.test is a target whose name points at a public address since the run began.
       const sent = await strict.send({ state: S, method: "GET", url: `http://moved.test:${port}/` });
       expect(sent).toMatchObject({ status: 502 });
       await strict.inPage(S, "test", async (p) => {

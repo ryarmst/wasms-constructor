@@ -1,7 +1,7 @@
 // Finds leads in what an application answered. Works offline.
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { parse as parseYaml } from "yaml";
-import { generalise, type NewLead } from "./leads.js";
+import { generalise, pageTemplate, withoutAnchor, type NewLead } from "./leads.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Found = Omit<NewLead, "from" | "states"> & { how: "response" | "document" };
@@ -20,8 +20,7 @@ export function readHtml(html: string, base: string): Links {
   const attribute = (e: Element, name: string) => e.attrs.find((a) => a.name === name)?.value;
   const resolve = (href: string | undefined) => {
     try {
-      const url = new URL(href ?? "", base);
-      url.hash = "";
+      const url = withoutAnchor(new URL(href ?? "", base));
       return /^https?:$/.test(url.protocol) ? url.href : undefined;
     } catch {
       return undefined;
@@ -49,7 +48,7 @@ export function readHtml(html: string, base: string): Links {
 
 const page = (url: string, how: Found["how"]): Found => {
   const u = new URL(url);
-  return { kind: "page", method: "GET", url: `${u.origin}${generalise(u.pathname)}`, example: url, query: [...new Set(u.searchParams.keys())], how };
+  return { kind: "page", method: "GET", url: pageTemplate(u), example: url, query: [...new Set(u.searchParams.keys())], how };
 };
 
 interface OpenApi {
