@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Constructor } from "../src/constructor.js";
 import { listen } from "../src/http.js";
 import type { Lent, Loan } from "../src/loans.js";
@@ -301,8 +301,9 @@ describe("a loan", () => {
     await open();
     const { loan } = await api("/loans", { state: "Alice" });
     expect(await api("/loans/return", { id: loan.id, session: { cookies: [{ name: "x", value: "1", domain: "other.example" }] } })).toMatchObject({ valid: true, ignored: ["cookie x of other.example"] });
-    // Each cookie works once here, and the page sends requests as well. One that comes at the same moment is refused.
-    await vi.waitFor(async () => expect(await me()).toMatchObject({ status: 200 }));
+    // This failed once under load, for a reason that was not found. The message shows the answer if it does again.
+    const got = await me();
+    expect(got, "status" in got ? `${got.status} ${got.body.toString().slice(0, 300)}` : got.refused).toMatchObject({ status: 200 });
     expect(app.logins).toBe(1);
   }, 20_000);
 

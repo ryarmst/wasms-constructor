@@ -2,7 +2,7 @@
 import { classify, normaliseField } from "./classify.js";
 import { extractScripts, type Call, type Extracted, type Position } from "./js/index.js";
 import { originalPosition, parseSourceMap } from "./js/sourcemap.js";
-import { pattern, type Leads, type NewLead, shortest } from "./leads.js";
+import { pattern, routeBaseOf, shortest, type Leads, type NewLead } from "./leads.js";
 import { typeOf, type Exchange } from "./recorder.js";
 import { readResponse } from "./responses.js";
 
@@ -78,8 +78,16 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
 
   for (const p of found.paths) add({ kind: "path", url: origin + p.path, states: statesOf([p.at]), from: [{ how: "script", where: where(p.at) }] });
   // The scripts do not say whether a route follows the host or a `#`. The addresses that pages had do.
-  const routeBase = shortest([input.routeBase, leads.routeBase]) ?? origin;
-  if (routeBase !== origin) for (const l of leads.all) if (l.note === ROUTE && !l.url.includes("#") && l.url.startsWith(`${origin}/`)) leads.rebase(l.id, routeBase + l.url.slice(origin.length), ROUTE);
+  const routeBase = shortest([input.routeBase, leads.routeBase(origin)]) ?? origin;
+  if (routeBase !== origin)
+    for (const l of leads.all) {
+      if (l.note !== ROUTE || !l.url.startsWith(`${origin}/`)) continue;
+      const before = routeBaseOf(l.url);
+      // One that opened behind another beginning does exist there.
+      if (before && l.status !== "open") continue;
+      const moved = routeBase + l.url.slice((before ?? origin).length);
+      if (moved !== l.url) leads.rebase(l.id, moved, ROUTE);
+    }
   for (const r of found.routes) add({ kind: "page", method: "GET", url: routeBase + r.path.replace(/:(\w+)[?*+]?(\([^)]*\))?/g, "{$1}"), states: statesOf([r.at]), from: [{ how: "script", where: where(r.at) }], note: ROUTE });
   const graphqlUrl = real.find((e) => factsOf(e).operations.length)?.url.split("?")[0] ?? `${origin}/graphql`;
   for (const o of found.operations) for (const field of o.fields.slice(0, 20)) add({ kind: "operation", method: "POST", url: graphqlUrl, operation: field, states: statesOf([o.at]), from: [{ how: "script", where: where(o.at) }], note: `${o.type}${o.name ? ` ${o.name}` : ""}` });

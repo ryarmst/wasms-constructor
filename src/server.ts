@@ -274,7 +274,7 @@ export function createServer(c: Constructor): McpServer {
     z.object({ method: z.string(), url: z.string(), headers: z.record(z.string(), z.string()).default({}), body: z.string().default("") }),
     async (args) => {
       const r = c.checkRules(args.method, args.url, args.headers, args.body);
-      return `${r.action === "allow" ? "Allowed" : "Refused"}: ${r.rule}${r.action === "ask" ? " (needs a person's approval)" : ""}\nKind: ${r.kinds.join(", ") || "none"}${r.operations.length ? `\nOperations: ${r.operations.join(", ")}` : ""}${!args.body && r.kinds.includes("write") ? "\nNo body was given. Rules about its fields may decide otherwise." : ""}`;
+      return `${r.action === "allow" ? "Allowed" : "Refused"}: ${r.rule}${r.action === "ask" ? " (needs a person's approval)" : ""}\nKind: ${r.kinds.join(", ") || "none"}${r.operations.length ? `\nOperations: ${r.operations.join(", ")}` : ""}${!args.body && r.action === "allow" && r.kinds.includes("write") ? "\nNo body was given. Rules about its fields may decide otherwise." : ""}`;
     },
     readOnly,
   );

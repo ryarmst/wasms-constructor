@@ -251,8 +251,9 @@ class Extraction {
       this.expand(n, (env) => {
         const url = this.r.texts(args[0], env);
         // `x.get("./name")` is often a module or a file. A client is known by its name, and a write by its method.
-        const dotted = CLIENT.test(nameOf(callee.object)) || /^(POST|PUT|PATCH)$/.test(method);
-        const isPath = url.some((t) => typeof t[0] === "string" && (/^(\/|https?:\/\/)[\w{]/.test(textOf(t)) || (dotted && /^\.\/[\w{]/.test(textOf(t)))));
+        // Maps have a `delete` too, so a minified client needs a longer path for that.
+        const dotted = CLIENT.test(nameOf(callee.object)) || /^(POST|PUT|PATCH)$/.test(method) ? /^\.\/[\w{]/ : method === "DELETE" ? /^\.\/[\w{][^/]*\/./ : undefined;
+        const isPath = url.some((t) => typeof t[0] === "string" && (/^(\/|https?:\/\/)[\w{]/.test(textOf(t)) || dotted?.test(textOf(t))));
         if (!isPath && base === undefined) {
           // A wrapper of a client that could not be followed is still worth its callers.
           const first = url[0]?.[0];

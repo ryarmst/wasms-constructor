@@ -26,8 +26,8 @@ describe("requests", () => {
     ["a path built in steps", "let p = '/api/files'; p = p + '?q=' + q; p += '&page=' + n; fetch(p)", ["GET /api/files ?q,page"]],
     ["enums", "var P = function (e) { return e.A = '/x/a', e }({}); var Q; (function (e) { e.B = '/x/b' })(Q || (Q = {})); fetch(P.A); fetch(Q.B)", ["GET /x/a", "GET /x/b"]],
     ["a key that a library hands on", "const go = (u, m) => fetch(u, { method: m }); function useSend(b, p, m) { return useSWRMutation(`${b}${p}`, (k, { arg }) => go(k, m)) } useSend('/v1', '/login', 'POST'); useSWR(['/v1/me', t], ([u, x]) => go(u, 'GET')); on('click', (e) => go(e, 'GET'))", ["GET /v1/me", "POST /v1/login"]],
-    ["Angular services with a host of \".\"", "var E = { host: '.' }; class S { http = p(H); host = E.host + '/api/cards'; add(c, n) { return this.http.post(`${this.host}/`, { cardNum: c, n }) } one(i) { return this.http.get(`${E.host}/rest/basket/${i}`) } }", ["GET /rest/basket/{}", "POST /api/cards/ {cardNum,n}"]],
-    ["a file or module that is only looked up", "locales.get('./en/US'); this.cache.get('./a/b')", []],
+    ["Angular services with a host of \".\"", "var E = { host: '.' }; class S { http = p(H); host = E.host + '/api/cards'; add(c, n) { return this.http.post(`${this.host}/`, { cardNum: c, n }) } one(i) { return this.http.get(`${E.host}/rest/basket/${i}`) } }; class T { t = p(H); drop(i) { return this.t.delete(`${E.host}/api/cards/${i}`) } }", ["DELETE /api/cards/{}", "GET /rest/basket/{}", "POST /api/cards/ {cardNum,n}"]],
+    ["a file or module that is only looked up", "locales.get('./en/US'); this.cache.get('./a/b'); seen.delete('./a')", []],
     ["form data", "const f = new FormData(); f.append('file', x); f.append('name', y); fetch('/api/up', { method: 'POST', body: f })", ["POST /api/up {file,name}"]],
   ])("%s", (_, source, expected) => {
     const got = calls(one(source));

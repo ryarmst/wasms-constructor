@@ -156,6 +156,8 @@ it("explains rules without sending, and shows refusals in status", async () => {
   expect(await call("check_rules", { method: "DELETE", url: "/api/orders/1" })).toBe("Refused: destructive (needs a person's approval)\nKind: destructive");
   expect(await call("check_rules", { method: "GET", url: "http://example.com/" })).toContain("not a target");
   expect(await call("check_rules", { method: "POST", url: "/api/orders" })).toContain("No body was given");
+  // What is refused stays refused with a body.
+  for (const [method, url] of [["POST", "http://example.com/"], ["DELETE", "/api/orders/1"]]) expect(await call("check_rules", { method, url })).not.toContain("No body was given");
   expect(await call("check_rules", { method: "POST", url: "/api/orders", body: "{}" })).not.toContain("No body was given");
   expect(app.hits).toHaveLength(before);
   expect(await call("status")).toMatch(/Refused:[\s\S]*POST [^\n]*\/api\/profile \(no identity changes/);

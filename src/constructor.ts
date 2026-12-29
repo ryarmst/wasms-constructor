@@ -350,7 +350,8 @@ export class Constructor {
     const url = URL.canParse(address) ? new URL(address) : undefined;
     const route = url && this.policy.isTarget(url) ? routeOf(url) : undefined;
     if (route === undefined) return;
-    this.routeBase = shortest([this.routeBase, url!.href.slice(0, -route.length).replace(url!.search, "")]);
+    // The scripts are read as those of the first target.
+    if (url!.origin === this.origin) this.routeBase = shortest([this.routeBase, url!.href.slice(0, -route.length).replace(url!.search, "")]);
     if (this.routes.size < 5000) this.routes.set(address, state);
     this.leads.opened(address, state);
   }
