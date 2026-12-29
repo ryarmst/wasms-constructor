@@ -324,12 +324,14 @@ describe("signing in", () => {
 describe("routes behind #", () => {
   it("opens each as a page of its own, but not one that signs out", async () => {
     app.hits.length = 0;
-    const c = await started(config(app));
+    let c = await started(config(app));
     try {
       const { pages, notOpened } = await c.crawl("Anonymous", 10, "/spa#/home");
       const route = (u: string) => u.slice(app.origin.length);
       expect(pages.map((p) => route(p.url))).toEqual(expect.arrayContaining(["/spa#/home", "/spa#/orders", "/spa#/orders/1"]));
-      expect(pages.every((p) => p.status === 200)).toBe(true);
+      expect(pages[0]!.status).toBe(200);
+      // Nothing was loaded when only the route changed.
+      expect(pages.find((p) => p.url.endsWith("#/orders"))!.status).toBe(0);
       expect(notOpened.map((n) => `${route(n.url)} ${n.why}`).sort()).toEqual(["/spa#//evil.test/logout", "/spa#//logout", "/spa#/%5Clogout", "/spa#/logout", "/spa#/x/../logout"].map((r) => `${r} keep sessions alive`).sort());
       expect([hits("/api/orders-of-route").length, hits("/api/left").length]).toEqual([1, 0]);
       await c.analyze("Anonymous");
@@ -339,6 +341,14 @@ describe("routes behind #", () => {
       // The next crawl goes to the routes that only the scripts name.
       expect((await c.crawl("Anonymous", 10)).pages.map((p) => route(p.url))).toContain("/spa#/administration");
       expect(c.leads.all.find((l) => l.url.endsWith("#/administration"))).toMatchObject({ status: "confirmed" });
+      // The next run has seen no page yet, and must not take the routes for paths.
+      const { folder } = c;
+      await c.stop();
+      c = await started(config(app), {}, {}, folder);
+      const before = c.leads.all.length;
+      await c.analyze("Anonymous");
+      expect(c.leads.all.filter((l) => l.kind === "page" && !l.url.includes("#")).map((l) => l.url)).not.toContain(`${app.origin}/administration`);
+      expect(c.leads.all).toHaveLength(before);
     } finally {
       await c.stop();
     }

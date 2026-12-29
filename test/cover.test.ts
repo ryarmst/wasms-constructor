@@ -122,6 +122,7 @@ describe("the tools", () => {
   it("offers the guide", async () => {
     const { messages } = await agent.getPrompt({ name: "guide" });
     expect(JSON.stringify(messages)).toContain("Settling a lead");
+    expect(await call("guide", {})).toContain("Settling a lead");
   });
 
   it("analyzes a recording without the application", async () => {

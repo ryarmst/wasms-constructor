@@ -70,6 +70,9 @@ export function withoutAnchor(url: URL): URL {
   return url;
 }
 
+/** Many servers answer any path with the same page, which then gives itself addresses such as `/no/such/page#/orders`. */
+export const shortest = (bases: Array<string | undefined>): string | undefined => bases.filter((b) => b !== undefined).sort((a, b) => a.length - b.length)[0];
+
 /** The kind of page behind an address, as a lead names it. */
 export function pageTemplate(url: URL): string {
   const route = routeOf(url);
@@ -176,11 +179,7 @@ export class Leads {
 
   /** Where the routes of an application begin that keeps them behind `#`, such as `http://host/app#`. */
   get routeBase(): string | undefined {
-    for (const l of this.all) {
-      const base = l.kind === "page" && l.from.some((f) => f.how !== "script") ? /^[^#]*#!?(?=\/)/.exec(l.url)?.[0] : undefined;
-      if (base) return base;
-    }
-    return undefined;
+    return shortest(this.all.map((l) => (l.kind === "page" ? /^[^#]*#!?(?=\/)/.exec(l.url)?.[0] : undefined)));
   }
 
   refused(seen: Pick<Seen, "method" | "url" | "operations">, rule: string) {

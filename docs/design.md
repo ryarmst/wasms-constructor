@@ -376,7 +376,7 @@ states:
 - Socket.IO is read on its usual path only: connecting, pings and joining are reads, and an event is a write with the name of the event as its operation. Refusing those packets made pages reconnect again and again.
 - A body is parsed by its content as well as its `Content-Type`, since some servers accept JSON sent as `text/plain`.
 - A request is **opaque** when the rules cannot tell what it does: a body that does not parse or exceeds the size limit, a persisted GraphQL query sent only as a hash, or a binary message. It has its own kind so that `other writes: allow` does not let it through.
-- `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects.
+- `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects. It also matches a harmless member of the same name, such as `role` in the messages of a chat. Approving it once with `--always` allows that path from then on.
 - The model's `safety` value can make a request stricter and never more permissive, since the agent writes the model.
 
 **During a crawl** the State is read-only. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
@@ -615,6 +615,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 
 | Tool | Does |
 | --- | --- |
+| `guide` | Returns the agent guide. Most harnesses do not show a server's prompts to the model. |
 | `status` | States with owner and session, person requests, remaining limits, refused and approved requests, open leads, traffic not yet saved |
 | `sign_in` | Signs a State in, or returns `waiting` with a person request |
 | `ask_person` | Raises a `code` or `act` request for a field or page of a State |
@@ -625,7 +626,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 | `analyze` | Extracts leads from the collected scripts and responses. Files are for the command below only, so the agent cannot name one. |
 | `leads` | Lists, adds and settles leads |
 | `save_capture` | Writes the traffic since the last save to a HAR file and returns its path with a short summary |
-| `check_rules` | Says what the rules would do with a request, without sending it |
+| `check_rules` | Says what the rules would do with a request, without sending it. For a write without a body it says that rules about fields may decide otherwise. |
 
 There are no tools for running code in a page, changing cookies or storage, or rewriting routes.
 
