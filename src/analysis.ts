@@ -7,6 +7,8 @@ import { typeOf, type Exchange } from "./recorder.js";
 import { readResponse } from "./responses.js";
 
 const ROUTE = "client-side route";
+/** The note of a page that a script sends the browser to. */
+export const OPENED = "opened by a script";
 
 export interface KnownScript {
   url: string;
@@ -70,12 +72,17 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
       url = `${origin}${base}${url}`;
       baseUnknown = undefined;
     }
-    const note = [call.kind === "http" ? "" : call.kind, call.headers.length ? `headers: ${call.headers.join(", ")}` : "", call.bodyOpen ? "the body has more than these fields" : ""].filter(Boolean).join("; ");
+    const note = [call.kind === "http" ? "" : call.kind, call.upload ? "sends a file" : "", call.headers.length ? `headers: ${call.headers.join(", ")}` : "", call.bodyOpen ? "the body has more than these fields" : ""].filter(Boolean).join("; ");
     add({ kind: "request", ...(call.method ? { method: call.method } : {}), url, ...(baseUnknown ? { baseUnknown } : {}), query: call.query, body: call.body, states: statesOf(call.at), from: call.at.slice(0, 2).map((p) => ({ how: "script", where: where(p) })), ...(note ? { note } : {}) });
   }
   // Leads from an earlier analysis, when the traffic did not show the beginning of their address yet.
   if (base !== undefined) for (const l of leads.all) if (l.baseUnknown && l.kind === "request") leads.rebase(l.id, `${origin}${base}${l.url}`, `the traffic shows that ${base || "/"} comes first`);
 
+  for (const p of found.pages) {
+    const url = /^https?:/.test(p.url) ? p.url : `${origin}/${p.url.replace(/^\//, "")}`;
+    const plain = url.replace(/[{}]/g, "");
+    if (URL.canParse(plain) && isTarget(new URL(plain))) add({ kind: "page", method: "GET", url, query: p.query, states: statesOf([p.at]), from: [{ how: "script", where: where(p.at) }], note: OPENED });
+  }
   for (const p of found.paths) add({ kind: "path", url: origin + p.path, states: statesOf([p.at]), from: [{ how: "script", where: where(p.at) }] });
   // The scripts do not say whether a route follows the host or a `#`. The addresses that pages had do.
   const routeBase = shortest([input.routeBase, leads.routeBase(origin)]) ?? origin;

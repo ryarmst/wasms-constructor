@@ -590,7 +590,7 @@ A refused request says little about whether the route exists. A 403 or 401 confi
 ### Reading scripts
 
 1. **Collect.** Every script the browser loads is saved under the hash of its content, with its URL and the States that received it. Source maps and scripts that are named but not loaded are fetched through the proxy under the same rules.
-2. **Extract.** Code parses each script and finds requests, GraphQL documents, client-side routes, WebSocket and event stream addresses, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
+2. **Extract.** Code parses each script and finds requests, uploads, pages that a script opens, GraphQL documents, client-side routes, WebSocket and event stream addresses, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
 3. **Interpret.** The agent gets the unresolved places as short excerpts, for example a request function whose base path comes from a variable. It never needs a whole bundle in its context.
 4. **Compare.** Fields that a script sends and no recorded request contains are leads for parameters. Showing which functions never ran, as a hint at what to try next, is not built.
 

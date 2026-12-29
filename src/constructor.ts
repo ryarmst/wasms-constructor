@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
-import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
+import { analyze, factsOf, OPENED, type Analysis, type KnownScript } from "./analysis.js";
 import { hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
 import { classify } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
@@ -84,6 +84,8 @@ interface Runtime {
 type Ask = (kind: PersonRequest["kind"], host: string, question: string, validFor: number) => ReturnType<PersonRequests["raise"]>["answer"];
 
 /** Headers of a direct request that belong to the constructor, the connection or the session. */
+/** An address that ends a session when it is opened. */
+const SIGN_OUT = /(log|sign)[-_]?(out|off)(?![a-z])/i;
 const NOT_YOURS = /^(host|content-length|connection|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|x-wasms-constructor-.*)$/i;
 const READY = 10 * 60_000;
 /** How long a person has for a sign-in in the window. */
@@ -468,7 +470,12 @@ export class Constructor {
       try {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
-        for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url);
+        for (const l of this.leads.all) {
+          if (l.kind !== "page" || l.status !== "open" || (l.states.length && !l.states.includes(session.name))) continue;
+          // Scripts name the address that ends the session more often than any other.
+          if (l.note === OPENED && SIGN_OUT.test(l.url)) notOpened.push({ url: l.url, why: "it looks like a sign-out" });
+          else add(l.example ?? l.url);
+        }
         while (frontier.queue.length && pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
           const url = frontier.queue.shift()!;
           const next = new URL(url);

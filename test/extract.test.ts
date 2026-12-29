@@ -63,6 +63,36 @@ describe("requests", () => {
   });
 });
 
+describe("pages that a script opens", () => {
+  const pages = (source: string) => one(source).pages.map((p) => `${p.url}${p.query.length ? ` ?${p.query}` : ""}`).sort();
+  it.each<[string, string, string[]]>([
+    ["every way to go there", "location = '/a'; window.location = '/b'; location.href = '/c'; document.location.pathname = '/d'; self.location.assign('/e'); this.window.location.replace('/f'); open('/g'); window.open('/h', '_blank')", ["/a", "/b", "/c", "/d", "/e", "/f", "/g", "/h"]],
+    ["a host of \".\"", "var E = { host: '.' }; class A { go() { window.location.replace(E.host + '/profile') } }", ["/profile"]],
+    ["a host from elsewhere", "class A { pdf(id) { let u = `${this.basket.hostServer}/ftp/order_${id}.pdf`; window.open(u, '_blank') } }", ["/ftp/order_{}.pdf"]],
+    ["a wrapper", "function go(u) { window.location.href = u } go('/reports/daily'); go('/export?format=csv&from=' + d)", ["/export ?format,from", "/reports/daily"]],
+    ["gaps, routes, own and other hosts", "location.href = '/orders/' + id; location.href = location.origin + '/own'; location.href = '/app#/start?x=1'; open('https://b.test/x'); location.href = 'login.php'", ["/app#/start", "/orders/{}", "/own", "https://b.test/x", "login.php"]],
+    ["what is no page", "location.href = 'mailto:a@b.test'; location.href = next; open('about:blank'); open(''); location.href = '#top'; location.href = '/'; open('/logo.png'); location.href = 'javascript:' + x; location.href = cfg.a + '/edit'", []],
+    ["names that are not the browser's", "function f(location, open) { location.href = '/x'; location.replace('/y'); open('/z') } text.replace('/a', '/b'); Object.assign('/c'); dialog.open('/d'); this.location = '/e'", []],
+  ])("%s", (_, source, expected) => expect(pages(source)).toEqual(expected));
+
+  it("does not name a page a second time as a path", () => {
+    expect(one("window.open('/reports/daily')").paths).toEqual([]);
+  });
+});
+
+describe("uploads", () => {
+  it.each<[string, string, string[]]>([
+    ["a component of a library", "var E = { host: '.' }; class A { up = new Us({ url: E.host + '/file-upload', authToken: t, allowedMimeType: ['application/pdf'], maxFileSize: 1e5 }) }", ["POST /file-upload {,+}"]],
+    ["one that is known by its name", "new Dropzone('#d', { url: '/files', paramName: 'doc', method: 'put' }); const o = { endpoint: '/tus' }; new tus.Upload(file, o); $('#f').fileupload({ url: '/jq', dataType: 'json' })", ["POST /jq {,+}", "POST /tus {,+}", "PUT /files {doc,+}"]],
+    ["an element", "jsx(Upload, { action: '/api/avatar', beforeUpload: check, showUploadList: false })", ["POST /api/avatar {,+}"]],
+    ["other settings with an address", "new Tiles({ url: '/tiles', maxZoom: 3 }); new Image2({ target: '/x' }); jsx('form', { action: '/search' })", []],
+  ])("%s", (_, source, expected) => {
+    const found = one(source).calls;
+    expect(found.every((c) => c.upload)).toBe(true);
+    expect(found.map((c) => `${c.method} ${c.url} {${c.body}${c.bodyOpen ? ",+" : ""}}`).sort()).toEqual(expected);
+  });
+});
+
 describe("other facts", () => {
   it("finds what WASMS keeps about the client", () => {
     const r = one(`addEventListener("message", (e) => { if (e.origin !== "https://a.test") return; });
