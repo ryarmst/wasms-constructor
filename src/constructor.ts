@@ -7,16 +7,17 @@ import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
-import { classify } from "./classify.js";
+import { classify, effectiveMethod } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
+import { addToken, crlf, hasToken, pageToken } from "./csrf.js";
 import { Dialer, systemLookup, type Lookup } from "./dialer.js";
 import { Leads, pageTemplate, routeOf, shortest, withoutAnchor, type Lead } from "./leads.js";
 import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
 import { bare, outsideOf, Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
-import { decide, decode, type Decision } from "./rules.js";
+import { decode, type Decision } from "./rules.js";
 import { isScript, Recorder, typeOf } from "./recorder.js";
 import { readHtml } from "./responses.js";
 import type { Exclusion } from "./scope.js";
@@ -47,6 +48,8 @@ export interface DirectRequest {
   body?: string;
   /** The lead that this request tries. */
   lead?: string;
+  /** False sends a write without the token that protects the application against forged requests. */
+  csrf?: boolean;
 }
 
 export type Sent = { status: number; headers: Record<string, string>; body: Buffer; note?: string } | { refused: string };
@@ -54,7 +57,7 @@ export type Sent = { status: number; headers: Record<string, string>; body: Buff
 interface Frontier {
   queue: string[];
   seen: Set<string>;
-  /** How many pages of a kind were opened. */
+  /** How many pages of a kind were opened: with the same parameters, and at the same path. */
   opened: Map<string, number>;
 }
 
@@ -94,7 +97,34 @@ const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is
 /** Below the time after which MCP clients give up. */
 const ANSWER_WITHIN = 40_000;
 const PER_PATTERN = 3;
+/** Of one path, whatever its parameters. Sorting and filtering a list gives no end of addresses. */
+const PER_PATH = 8;
+/** Parameters that choose the page in applications with one address for all of them, such as index.php?action=orders. */
+const CHOOSES = /^(page|action|act|route|module|controller|view|do|op|option|task|section|tab|mode|cmd|r|m|c|a|p)$/i;
 const FETCH_SCRIPTS = 60;
+
+/** The two kinds of page that an address is one of. */
+function kindsOf(address: string): { path: string; full: string } {
+  const url = new URL(address);
+  const chosen = [...url.searchParams].filter(([n, v]) => CHOOSES.test(n) && /^[A-Za-z][\w./-]*$/.test(v)).map(([n, v]) => `${n}=${v}`);
+  const path = `${pageTemplate(url)}?${chosen.sort()}`;
+  return { path, full: `${path}&${[...url.searchParams.keys()].sort()}` };
+}
+
+const waitingOf = ({ queue, opened }: Frontier) =>
+  queue.map((url) => ({ url, ...kindsOf(url) })).filter(({ path, full }) => (opened.get(path) ?? 0) < PER_PATH && (opened.get(full) ?? 0) < PER_PATTERN);
+
+/** The next address to open: the first of those whose path was opened least. */
+function nextOf(frontier: Frontier): string | undefined {
+  const { opened } = frontier;
+  const waiting = waitingOf(frontier);
+  const count = (path: string) => opened.get(path) ?? 0;
+  let best = waiting[0];
+  for (const w of waiting) if (count(w.path) < count(best!.path)) best = w;
+  frontier.queue = waiting.filter((w) => w !== best).map((w) => w.url);
+  if (best) for (const kind of [best.path, best.full]) opened.set(kind, count(kind) + 1);
+  return best?.url;
+}
 
 export class Constructor {
   readonly recorder: Recorder;
@@ -131,10 +161,19 @@ export class Constructor {
     this.checkStart();
     this.leads = new Leads(folder);
     this.recorder.onExchange = (e) => {
-      if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state, method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: factsOf(e).operations });
+      const url = new URL(e.url);
+      if (!this.policy.isTarget(url)) return;
+      const facts = factsOf(e);
+      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations });
+      if (/html/i.test(typeOf(e)) && e.response!.body?.length) {
+        const token = pageToken(e.response!.body.toString("utf8"));
+        const { pageTokens } = this.runtime(e.state).session;
+        // A page without one, such as an error, does not take back that of the page before.
+        if (token || !pageTokens.has(url.origin)) pageTokens.set(url.origin, token ?? null);
+      }
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, operations) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: r.method, url: r.url, operations }, r.rule));
+    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [] }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.loans = new Loans(this.lender());
     this.dialer = new Dialer(
@@ -374,8 +413,26 @@ export class Constructor {
     const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([name]) => !NOT_YOURS.test(name)));
     const named = Object.keys(headers).some((h) => h.toLowerCase() === "authorization");
     const lead = request.lead ? this.leads.get(request.lead) : undefined;
+    const multipart = Object.entries(headers).find(([n]) => n.toLowerCase() === "content-type")?.[1];
+    const boundary = /^multipart\/.*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(multipart ?? "");
+    let body = request.body !== undefined && boundary ? crlf(request.body, boundary[1] ?? boundary[2]!) : request.body;
+    const facts = classify({ method: request.method, url, headers: Object.fromEntries(Object.entries(headers).map(([n, v]) => [n.toLowerCase(), v])), body: Buffer.from(body ?? "") });
+    const isRead = facts.kinds.has("read");
     return session.use(lead ? `send_request for lead ${lead.id}` : "send_request", async () => {
       const { context } = await this.browserOf(runtime);
+      const notes: string[] = [];
+      if (!isRead && request.csrf !== false && !hasToken({ method: request.method, url, headers, body })) {
+        const held = await context.cookies(url.href);
+        // No page was seen since the sign-in. A write without the token can end the session, so one is asked for first.
+        if (held.length && !session.pageTokens.has(url.origin) && this.policy.byRules(request.method, url, facts).action === "allow") {
+          await this.fetchDirect(runtime, `${url.origin}/`).catch(() => {});
+          if (!session.pageTokens.has(url.origin)) session.pageTokens.set(url.origin, null);
+        }
+        const given = addToken({ method: request.method, url, headers, body }, session.pageTokens.get(url.origin) ?? undefined, held);
+        Object.assign(headers, given.headers);
+        body = given.body;
+        if (given.added.length) notes.push(`The application's token against forged requests was added: ${given.added.join(", ")}.`);
+      }
       const cookies = async () => JSON.stringify(await context.cookies(url.href));
       const once = async () => {
         const call = proxy.expect();
@@ -385,7 +442,7 @@ export class Constructor {
           const response = await context.request.fetch(url.href, {
             method: request.method,
             headers: { ...headers, ...(token ? { authorization: token } : {}), [CALL_HEADER]: call.id },
-            ...(request.body === undefined ? {} : { data: Buffer.from(request.body) }),
+            ...(body === undefined ? {} : { data: Buffer.from(body) }),
             maxRedirects: 0,
             timeout: 30_000,
           });
@@ -399,10 +456,9 @@ export class Constructor {
       };
       const { used, result } = await once();
       // A request from the page may have replaced the session while this one was on its way.
-      const isRead = classify({ method: request.method, url, headers, body: Buffer.from(request.body ?? "") }).kinds.has("read");
       if ("status" in result && result.status === 401 && isRead && !named && used !== `${session.tokens.get(url.origin)} ${await cookies()}`) return (await once()).result;
       if (lead && isRead && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
-      return result;
+      return "status" in result && notes.length ? { ...result, note: notes.join("\n") } : result;
     });
   }
 
@@ -453,35 +509,41 @@ export class Constructor {
       if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
       frontier.seen.add(url.href);
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
-      let { action, rule } = this.checkRules("GET", url.href, {}, "");
+      let { action, rule, waived } = this.checkRules("GET", url.href, {}, "");
       // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
-      if (action === "allow" && route !== undefined) ({ action, rule } = this.checkRoute(url.origin, route));
+      if (action === "allow" && route !== undefined) ({ action, rule, waived } = this.checkRoute(url.origin, route));
       if (action !== "allow") {
         notOpened.push({ url: url.href, why: rule });
         this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
         return;
       }
-      // Scripts name the address that ends the session more often than any other.
-      if (onlyInScripts && SIGN_OUT.test(decode(url.pathname + url.search + url.hash))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
+      // Scripts name the address that ends the session more often than any other. A rule about it does not hold while approvals are off.
+      if (this.policy.protections.signOut && (onlyInScripts || waived) && SIGN_OUT.test(decode(url.pathname + url.search + url.hash))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
       frontier.queue.push(url.href);
     };
     return session.use("crawl", async () => {
-      session.readOnly = true;
+      session.readOnly = this.policy.protections.readOnlyCrawl;
       const since = Date.now();
       const pages: Crawled["pages"] = [];
       try {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
         for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
-        while (frontier.queue.length && pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
-          const url = frontier.queue.shift()!;
-          const next = new URL(url);
-          const kind = `${pageTemplate(next)}?${[...next.searchParams.keys()].sort()}`;
-          const opened = frontier.opened.get(kind) ?? 0;
-          if (opened >= PER_PATTERN) continue;
-          frontier.opened.set(kind, opened + 1);
+        const open = async (url: string) => {
+          const go = () => page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
           try {
-            const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
+            return await go();
+          } catch (err) {
+            // The page before was a download or an error, and the browser was not done with it.
+            if (/interrupted by another navigation/.test((err as Error).message)) return go();
+            throw err;
+          }
+        };
+        while (pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
+          const url = nextOf(frontier);
+          if (!url) break;
+          try {
+            const response = await open(url);
             // Only the route changed, so nothing was loaded and the page draws itself again.
             if (!response) await new Promise((r) => setTimeout(r, 300));
             await this.settle(session.name);
@@ -491,6 +553,7 @@ export class Constructor {
           } catch (err) {
             // A download ends a navigation with an error, and was recorded all the same.
             notOpened.push({ url, why: (err as Error).message.split("\n")[0]!.slice(0, 200) });
+            await page.goto("about:blank").catch(() => {});
           }
         }
         // Whatever the last page still has to send goes out now, while writes are held back.
@@ -499,7 +562,7 @@ export class Constructor {
         session.readOnly = false;
       }
       const requests = [...new Set(this.recorder.recent.filter((r) => r.state === session.name && r.at >= since && !r.isPage).map((r) => r.line))];
-      return { pages, waiting: frontier.queue.length, notOpened, requests };
+      return { pages, waiting: waitingOf(frontier).length, notOpened, requests };
     });
   }
 
@@ -589,7 +652,7 @@ export class Constructor {
   }
 
   /** What the exclusions and the rules say about a route, read as if it were a path. `paths` of the scope are about requests. */
-  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule"> {
+  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule" | "waived"> {
     // Set and not resolved: `//logout` would be a host.
     const url = new URL(origin);
     const [, path, query] = /^([^?]*)(.*)$/s.exec(route)!;
@@ -597,7 +660,7 @@ export class Constructor {
     url.search = query!;
     const classified = classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) });
     const excluded = this.policy.scope.excluded({ url, classified });
-    return excluded ? { action: "refuse", rule: outsideOf(excluded) } : decide(this.policy.rules, { method: "GET", url, classified });
+    return excluded ? { action: "refuse", rule: outsideOf(excluded) } : this.policy.byRules("GET", url, classified);
   }
 
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {

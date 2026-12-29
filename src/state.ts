@@ -1,6 +1,7 @@
 import { StaticCache } from "./cache.js";
 import type { Classified } from "./classify.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { PageToken } from "./csrf.js";
 import type { StateConfig } from "./config.js";
 import type { StateSecrets } from "./secrets.js";
 
@@ -39,6 +40,8 @@ export class StateSession {
   signInValues: string[] = [];
   /** The latest Authorization header the browser sent, by origin. */
   readonly tokens = new Map<string, string>();
+  /** What the latest page gave it against forged requests, by origin. Null when that page had nothing. */
+  readonly pageTokens = new Map<string, PageToken | null>();
   /** The latest values of the headers named under `lend`, by origin. */
   readonly otherHeaders = new Map<string, Map<string, string>>();
   /** Static files it has received. An answer goes to the cache that was in use when it was asked for. */
@@ -84,6 +87,7 @@ export class StateSession {
   clear() {
     this.tokens.clear();
     this.otherHeaders.clear();
+    this.pageTokens.clear();
     this.clearFiles();
   }
 

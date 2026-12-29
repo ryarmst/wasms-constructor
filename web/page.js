@@ -151,7 +151,9 @@ let current;
 function render(s) {
   current = s;
   $("name").textContent = show(s.name);
-  $("status").textContent = s.paused ? (s.loans.length ? "Paused: nothing is sent from here. Scans go on." : "Paused: nothing is sent") : "Running";
+  const protections = Object.entries(s.protections);
+  const off = protections.filter(([, on]) => !on);
+  $("status").textContent = s.paused ? (s.loans.length ? "Paused: nothing is sent from here. Scans go on." : "Paused: nothing is sent") : off.length ? `Running without ${off.length === protections.length ? "protections" : off.map(([name]) => name).join(", ")}` : "Running";
   $("status").className = s.paused ? "bad" : "";
   $("pause").textContent = s.paused ? "Resume" : "Pause";
   $("pause").hidden = $("stop").hidden = $("main").hidden = false;
@@ -185,6 +187,15 @@ function render(s) {
     if (signIn) signIn.disabled = x.owner !== "agent" || s.paused;
   });
   $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes, and ${s.used.files} files that are not counted`;
+
+  sync($("protections"), protections, ([name]) => name, ([name]) => {
+    const box = make("input", { type: "checkbox" });
+    // The box shows what holds, and not what was asked for.
+    box.onchange = async () => (await act("/protections", { [name]: box.checked })) || (box.checked = current.protections[name]);
+    return make("li", {}, make("label", {}, box, `${name}: `, make("span", { className: "quiet", text: s.aboutProtections[name] })));
+  }, (e, [, on]) => (e.querySelector("input").checked = on));
+  $("protect-all").disabled = !off.length;
+  $("protect-none").disabled = off.length === protections.length;
 
   const { scope } = s;
   lines($("targets"), [...scope.targets.map((t) => `${t.origin}${t.paths ? ` only ${t.paths.join(", ")}` : ""}`), ...(scope.signIn.length ? [`While signing in: ${scope.signIn.join(", ")}`] : []), ...(scope.assets.length ? [`Files only: ${scope.assets.join(", ")}`] : []), ...(scope.until ? [`Until ${new Date(scope.until).toLocaleString()}`] : [])]);
@@ -226,6 +237,9 @@ $("all").onchange = () => {
 };
 
 $("pause").onclick = () => act("/run", { action: current.paused ? "resume" : "pause" });
+const protectAll = (on) => act("/protections", Object.fromEntries(Object.keys(current.protections).map((name) => [name, on])));
+$("protect-all").onclick = () => protectAll(true);
+$("protect-none").onclick = () => protectAll(false);
 $("stop").onclick = () => confirm("Stop the constructor? Traffic that is not saved yet is saved. Sessions stay for the next start.") && act("/run", { action: "stop" });
 $("narrow").onsubmit = async (e) => {
   e.preventDefault();

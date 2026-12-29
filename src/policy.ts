@@ -1,6 +1,6 @@
 import { Approvals, type Approval, type Asked, type Outcome } from "./approvals.js";
 import type { Classified } from "./classify.js";
-import type { Config, RuleConfig } from "./config.js";
+import type { Config, Protections, RuleConfig } from "./config.js";
 import type { Reach } from "./dialer.js";
 import { isStatic } from "./cache.js";
 import { decide, portOf, type Decision } from "./rules.js";
@@ -41,6 +41,8 @@ export class Policy {
   /** Counts the changes to the rules, so that one made from an old view of them is noticed. */
   rulesVersion = 0;
   readonly approvals: Approvals;
+  /** Which safeguards are on. A person changes them, and the agent only sees them. */
+  protections: Protections;
   /** Set by a person: nothing goes out until they resume. */
   paused = false;
   /** Asset hosts that a person added, and those that wait for one. */
@@ -51,7 +53,7 @@ export class Policy {
   private readonly targets: Array<{ host: string; port: number; secure: boolean; public: boolean }>;
 
   /** Called for each refused request. */
-  onRefuse: (refusal: Omit<Refusal, "at">, operations: string[]) => void = () => {};
+  onRefuse: (refusal: Omit<Refusal, "at">, classified?: Classified) => void = () => {};
 
   constructor(
     readonly config: Config,
@@ -72,6 +74,7 @@ export class Policy {
     );
     this.scope = new Scope(config.scope, fromModel);
     this.rules = [...config.rules];
+    this.protections = { ...config.protections };
     this.targets = config.scope.targets.map((t) => ({ u: new URL(t.origin), t })).map(({ u, t }) => ({ host: bare(u.hostname), port: portOf(u), secure: u.protocol === "https:", public: t.public }));
   }
 
@@ -112,7 +115,20 @@ export class Policy {
   decide(method: string, url: URL, classified: Classified): Decision {
     const outside = this.scope.check({ url, classified });
     if (outside) return { action: "refuse", rule: outsideOf(outside), layer: outside.layer };
-    return decide(this.rules, { method, url, classified });
+    return this.byRules(method, url, classified);
+  }
+
+  /** What the rules say, for something that the scope was asked about already. */
+  byRules(method: string, url: URL, classified: Classified): Decision {
+    const decision = decide(this.rules, { method, url, classified });
+    return decision.action === "ask" && !this.protections.approvals ? { ...decision, action: "allow", rule: `${decision.rule}, approvals are off`, waived: true } : decision;
+  }
+
+  protect(change: Partial<Protections>) {
+    this.protections = { ...this.protections, ...change };
+    // What waits would not have to wait now. The agent sees it as approved.
+    const open = this.approvals.open.map((a) => a.id);
+    if (!this.protections.approvals && open.length) this.approvals.decide(open, "once");
   }
 
   /**
@@ -204,7 +220,7 @@ export class Policy {
     return undefined;
   }
 
-  refuse(refusal: Omit<Refusal, "at">, group: Group, operations: string[] = []) {
+  refuse(refusal: Omit<Refusal, "at">, group: Group, classified?: Classified) {
     this.refusals.push({ ...refusal, at: Date.now() });
     if (this.refusals.length > 500) this.refusals.shift();
     if (group === "other") {
@@ -212,7 +228,7 @@ export class Policy {
       this.refusedHosts.set(host, (this.refusedHosts.get(host) ?? 0) + 1);
     }
     this.recorder.log("refused", { ...refusal, group });
-    if (group === "target" && refusal.method !== "MESSAGE") this.onRefuse(refusal, operations);
+    if (group === "target" && refusal.method !== "MESSAGE") this.onRefuse(refusal, classified);
   }
 }
 

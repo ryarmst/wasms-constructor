@@ -31,7 +31,7 @@ const byRef = (ref: string) => (page: Page): Locator => page.locator(`aria-ref=$
 const guide = () => readFileSync(new URL("../docs/agent-guide.md", import.meta.url), "utf8");
 
 function describeLead(l: Lead): string {
-  const more = [l.operation, l.query.length && `query: ${l.query.join(", ")}`, l.body.length && `body: ${l.body.join(", ")}`, l.example && l.example !== l.url && `seen: ${l.example}`, l.note, l.by && `by ${l.by}`].filter(Boolean).join("; ");
+  const more = [l.operation, l.sentAs && `sent as ${l.sentAs} with the field _method=${l.method!.toLowerCase()}`, l.query.length && `query: ${l.query.join(", ")}`, l.body.length && `body: ${l.body.join(", ")}`, l.example && l.example !== l.url && `seen: ${l.example}`, l.note, l.by && `by ${l.by}`].filter(Boolean).join("; ");
   return `${l.id} ${l.status} ${l.kind} ${l.method ?? "?"} ${l.baseUnknown ? "(beginning unknown) " : ""}${l.url}${more ? `\n    ${more}` : ""}\n    from ${l.from[0]?.how} ${l.from[0]?.where ?? ""}${l.states.length ? `, received by ${l.states.join(", ")}` : ""}`;
 }
 
@@ -45,6 +45,8 @@ function describeAnalysis(a: Analysis, folder: string): string {
       [
         ...list("Not worked out", a.unresolved.map((u) => `${u.where}: ${u.what}\n    ${u.excerpt.replace(/\s+/g, " ").slice(0, 400)}`), 12),
         ...list("Keys, to report and not to use", a.secrets.map((s) => `${s.type} ${s.shown} at ${s.where}`), 10),
+        ...list("Against forged requests, for companionTokens of the Auth Scheme", a.csrf.tokens.map((t) => `${t.name}, sent as ${t.sendAs.map((s) => `${s.location} ${s.name}`).join(" or ")}, first seen on ${t.seenOn}`), 5),
+        ...list("Writes that were sent without a token", a.csrf.without.map((w) => `${w.request} ${w.status}`), 10),
         ...list("Other hosts", a.hosts, 30),
         ...list("Message listeners", a.client.messageListeners.map((l) => `${l.location}: origin check ${l.originCheck}`), 10),
         ...list("Scripts named and not loaded", a.notLoaded, 10),
@@ -113,6 +115,8 @@ export function createServer(c: Constructor): McpServer {
         const { finished, open } = c.recorder.unsaved(s.name);
         lines.push(`  ${s.name}: owner ${s.owner}, ${s.config.signIn ? `session ${s.session}${s.detail ? ` (${s.detail})` : ""}` : "no sign-in"}, ${finished} exchanges not saved${open ? `, ${open} open` : ""}`);
       }
+      const off = Object.entries(c.policy.protections).filter(([, on]) => !on).map(([name]) => name);
+      if (off.length) lines.push("", `Protections that the operator turned off: ${off.join(", ")}`);
       lines.push("", `Used: ${used.total} of ${limits.total} requests, ${used.writes} of ${limits.writes} writes, at most ${limits.perSecond} a second and ${limits.perMinute} a minute`, `Not counted: ${used.files} files that pages loaded, and ${used.cached} taken from the cache instead`);
       const requests = c.people.all.slice(-10);
       if (requests.length) lines.push("", "Person requests:", ...requests.map((r) => `  ${r.id} ${r.kind} for ${r.state}: ${r.status}${r.status === "open" ? `, expires in ${Math.max(0, Math.round((r.expires - Date.now()) / 1000))} s` : ""}`));
@@ -198,10 +202,10 @@ export function createServer(c: Constructor): McpServer {
 
   tool(
     "send_request",
-    "Sends one request to a target as a State, with that State's cookies and token added. Does not follow redirects. Cookie headers are ignored.",
-    z.object({ state, method: z.string().regex(/^[A-Za-z]+$/), url: z.string().describe("An address, or a path on the first target."), headers: z.record(z.string(), z.string()).optional(), body: z.string().optional(), lead: z.string().optional().describe("The id of the lead that this request tries.") }),
+    "Sends one request to a target as a State, with that State's cookies and token added, and for a write the application's token against forged requests (CSRF). Does not follow redirects. Cookie headers are ignored.",
+    z.object({ state, method: z.string().regex(/^[A-Za-z]+$/), url: z.string().describe("An address, or a path on the first target."), headers: z.record(z.string(), z.string()).optional(), body: z.string().optional(), lead: z.string().optional().describe("The id of the lead that this request tries."), csrf: z.boolean().default(true).describe("False leaves the CSRF token out, to see what the application does then. Some end the session.") }),
     async (args) => {
-      const result = await c.send({ state: args.state, method: args.method.toUpperCase(), url: args.url, ...(args.headers ? { headers: args.headers } : {}), ...(args.body !== undefined ? { body: args.body } : {}), ...(args.lead ? { lead: args.lead } : {}) });
+      const result = await c.send({ csrf: args.csrf, state: args.state, method: args.method.toUpperCase(), url: args.url, ...(args.headers ? { headers: args.headers } : {}), ...(args.body !== undefined ? { body: args.body } : {}), ...(args.lead ? { lead: args.lead } : {}) });
       if ("refused" in result) return `Refused: ${fromApplication(result.refused, 1000)}`;
       const type = result.headers["content-type"] ?? "";
       const text = result.body.includes(0) ? `[${result.body.length} bytes of binary data, ${type}]` : result.body.toString("utf8");

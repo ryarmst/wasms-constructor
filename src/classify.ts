@@ -1,5 +1,6 @@
 // What a request does, as far as its method and body show it.
 import { createHash } from "node:crypto";
+import { pathForms } from "./rules.js";
 import { Kind, parse as parseGraphQL, visit, type SelectionSetNode } from "graphql";
 
 export type RequestKind = "read" | "write" | "destructive" | "opaque";
@@ -28,6 +29,20 @@ export interface Classified {
   handshake?: true;
 }
 
+/** The method that the server acts on. Frameworks let a form, which can only send POST, ask for another one. */
+export function effectiveMethod({ methods: [own = "", ...asked] }: Pick<Classified, "methods">): string {
+  return (own === "POST" && asked.findLast((m) => /^(PUT|PATCH|DELETE)$/.test(m))) || own;
+}
+
+const DELETES = "delete|destroy|remove|purge|erase|wipe";
+const NOT_PAST = "(?!(?:d|s|r|rs)(?![A-Za-z]))";
+const DELETE_WORD = new RegExp(`(?<![A-Za-z])(?:${DELETES})${NOT_PAST}`, "i");
+const DELETE_HUMP = new RegExp(`(?<=[a-z0-9])(?:${DELETES.replace(/\b\w/g, (c) => c.toUpperCase())})${NOT_PAST}`);
+/** `/posts/3/destroy`, `bulkDelete`, `delete_account.php`. Not `/deleted` or `/removals`. */
+const namesDeletion = (name: string) => DELETE_WORD.test(name) || DELETE_HUMP.test(name);
+/** Fields whose value says what a request does. */
+const ACTION = /^(action|act|do|op|operation|cmd|command|task|method)$/;
+
 /** `is_admin`, `isAdmin` and `is-admin` are one name to most frameworks. */
 export const normaliseField = (name: string) => name.toLowerCase().replace(/[_\-\s]/g, "");
 
@@ -48,6 +63,8 @@ class Reader {
   opaque: string | undefined;
   graphql: Array<"read" | "write"> = [];
   methods: string[] = [];
+  /** What a parameter such as `action` asks for. */
+  actions: string[] = [];
   /** Hashes of the documents that were read, and of those that were only named. */
   private readonly texts = new Set<string>();
   private readonly persisted: string[] = [];
@@ -73,6 +90,7 @@ class Reader {
 
   /** A parameter of the address or a field of a form. */
   param(name: string, value: string, graphqlPath: boolean) {
+    if (ACTION.test(name.toLowerCase())) this.actions.push(value.slice(0, 200));
     const parsed = name === "variables" || name === "extensions" ? tryJson(value) : value;
     if (parsed === undefined && graphqlPath) this.cannotRead(`GraphQL ${name} that do not parse`);
     this.part(name, parsed);
@@ -155,6 +173,7 @@ class Reader {
     if (typeof object._method === "string") this.methods.push(object._method);
     for (const [name, v] of Object.entries(object)) {
       this.field(name);
+      if (request && typeof v === "string" && ACTION.test(name.toLowerCase())) this.actions.push(v.slice(0, 200));
       this.json(v, onGraphQLPath, false, depth + 1);
     }
   }
@@ -281,7 +300,9 @@ function ofMethod(method: string): RequestKind {
   return SAFE.has(m) ? "read" : "write";
 }
 
-function result(reader: Reader, kinds: Set<RequestKind>, method: string): Classified {
+function result(reader: Reader, kinds: Set<RequestKind>, method: string, path = ""): Classified {
+  // Many applications delete with a POST, and only a name says so. A read is left alone: it often shows a page that asks first.
+  if (kinds.has("write") && [...pathForms(path).all, ...reader.operations, ...reader.actions].some(namesDeletion)) kinds.add("destructive");
   if (reader.opaque) kinds.add("opaque");
   if (kinds.size > 1) kinds.delete("read");
   return { kinds, operations: [...new Set(reader.operations)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(reader.opaque ? { opaque: reader.opaque } : {}) };
@@ -317,7 +338,7 @@ export function classify(request: RequestFacts): Classified {
   const action = one(request.headers.soapaction) || (/;\s*action="?([^";]+)/i.exec(one(request.headers["content-type"]))?.[1] ?? "");
   const named = action.replace(/["'\s]/g, "").split(/[/#:]/).at(-1);
   if (named) reader.operations.push(named);
-  return { ...result(reader, kinds, method), ...(one(request.headers.upgrade).toLowerCase() === "websocket" ? { handshake: true as const } : {}) };
+  return { ...result(reader, kinds, method, request.url.pathname), ...(one(request.headers.upgrade).toLowerCase() === "websocket" ? { handshake: true as const } : {}) };
 }
 
 /** One message a client sends over a WebSocket. */

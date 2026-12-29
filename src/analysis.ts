@@ -1,5 +1,6 @@
 // Turns scripts and recorded traffic into leads. Sends nothing.
-import { classify, normaliseField } from "./classify.js";
+import { classify, effectiveMethod, normaliseField } from "./classify.js";
+import { csrfFacts, type CsrfFacts } from "./csrf.js";
 import { extractScripts, type Call, type Extracted, type Position } from "./js/index.js";
 import { originalPosition, parseSourceMap } from "./js/sourcemap.js";
 import { pattern, routeBaseOf, shortest, type Leads, type NewLead } from "./leads.js";
@@ -25,6 +26,8 @@ export interface Analysis {
   client: { routes: Array<{ path: string }>; storage: Array<{ area: string; key: string }>; messageListeners: Array<{ originCheck: string; location: string }>; sinks: Array<{ type: string; source?: string; description: string }>; bundles: Array<{ url: string }> };
   secrets: Array<{ type: string; shown: string; where: string }>;
   hosts: string[];
+  /** For an Auth Scheme: what a write has to bring, and what it gets without. */
+  csrf: CsrfFacts;
   unresolved: Array<{ what: string; excerpt: string; where: string }>;
   skipped: Extracted["skipped"];
   /** Scripts that are named and were not loaded. */
@@ -114,14 +117,19 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const lead of leads.all) {
     if (lead.kind !== "request" || !(lead.body.length + lead.query.length)) continue;
     const re = pattern(lead);
-    const same = real.filter((e) => e.method === lead.method && re.test(lead.baseUnknown ? new URL(e.url).pathname : e.url.split(/[?#]/)[0]!));
+    const same = real.filter((e) => effectiveMethod(factsOf(e)) === lead.method && re.test(lead.baseUnknown ? new URL(e.url).pathname : e.url.split(/[?#]/)[0]!));
     if (!same.length) continue;
     const sent = new Set(same.flatMap((e) => [...factsOf(e).fields]));
     const missing = (names: string[]) => names.filter((n) => !sent.has(normaliseField(n.split(".").at(-1)!)));
     const [body, query] = [missing(lead.body), missing(lead.query)];
     if (body.length + query.length) add({ kind: "fields", method: lead.method!, url: lead.url, body, query, states: lead.states, from: lead.from, note: "never sent in the recorded traffic" });
   }
-  for (const e of exchanges) if (e.response) leads.observe({ id: e.id, state: e.state || "the recording", method: e.method, url: e.url, status: e.response.status, type: typeOf(e), operations: factsOf(e).operations });
+  for (const e of exchanges) {
+    if (!e.response) continue;
+    const facts = factsOf(e);
+    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations });
+  }
+  const ours = exchanges.filter((e) => isTarget(new URL(e.url)));
 
   return {
     added,
@@ -135,6 +143,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
     },
     secrets: found.secrets.map((s) => ({ type: s.type, shown: s.shown, where: where(s.at) })),
     hosts: [...hosts],
+    csrf: csrfFacts(ours, (e) => !factsOf(e).kinds.has("read")),
     unresolved: found.unresolved.map((u) => ({ what: u.what, excerpt: u.excerpt, where: where(u.at) })),
     skipped: found.skipped,
     notLoaded: found.scripts.filter((s) => !byUrl.has(s.split(/[?#]/)[0]!)),

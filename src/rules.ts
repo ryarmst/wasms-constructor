@@ -7,6 +7,8 @@ export interface Decision {
   rule: string;
   /** What decided. Only a rule can give way to a sign-in or to a person's approval. */
   layer: "scope" | "model" | "rules";
+  /** A person would have been asked, and approvals are off. */
+  waived?: true;
 }
 
 export interface Subject {

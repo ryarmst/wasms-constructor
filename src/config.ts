@@ -136,6 +136,19 @@ const Identify = z.strictObject({
   userAgent: z.string().regex(/^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/, "use plain characters").optional(),
 });
 
+/** YAML 1.2 reads on and off as text. */
+const Switch = z.union([z.boolean(), z.enum(["on", "off"])]).transform((v) => v === true || v === "on");
+/** What each protection does. Without one the constructor is as careful as any crawler. The scope, `refuse` rules and limits are not among them. */
+export const PROTECTIONS = {
+  approvals: "A request that a rule asks about waits for a person. Off: it is sent.",
+  signOut: "A crawl leaves out addresses that look like a sign-out. Off: only a rule holds them back.",
+  readOnlyCrawl: "Pages cannot write during a crawl. Off: the rules decide about what they send.",
+} as const;
+export type Protection = keyof typeof PROTECTIONS;
+export type Protections = Record<Protection, boolean>;
+const all = (on: boolean): Protections => ({ approvals: on, signOut: on, readOnlyCrawl: on });
+export const Protections = z.union([Switch.transform(all), z.strictObject({ approvals: Switch.default(true), signOut: Switch.default(true), readOnlyCrawl: Switch.default(true) })]);
+
 const Config = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),
   scope: Scope,
@@ -143,6 +156,8 @@ const Config = z.strictObject({
   invalidCertificates: z.boolean().default(false),
   secretsFile: z.string().default("secrets.yaml"),
   rules: z.array(Rule).default([]),
+  /** `off` for all of them, or each by its name. A person can change them during a run. */
+  protections: Protections.default(all(true)),
   /** What a run does when a request needs approval and nobody is watching. */
   unattended: z.enum(["continue", "pause"]).default("continue"),
   limits: z

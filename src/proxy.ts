@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
 import type { StaticCache } from "./cache.js";
-import { classify } from "./classify.js";
+import { classify, type Classified } from "./classify.js";
 import { bare, outsideOf, PAUSED, type Policy } from "./policy.js";
 import { pathForms } from "./rules.js";
 import { isScript, type Recorder } from "./recorder.js";
@@ -126,9 +126,9 @@ export class StateProxy {
     const destination = call?.script ? "script" : first(headers["sec-fetch-dest"]);
     const group = policy.group(url, r.method, destination, signingIn);
 
-    let operations: string[] = [];
+    let known: Classified | undefined;
     const refuse = (rule: string) => {
-      policy.refuse({ id: r.id, call: state.call, state: state.name, method: r.method, url: r.url, rule }, group, operations);
+      policy.refuse({ id: r.id, call: state.call, state: state.name, method: r.method, url: r.url, rule }, group, known);
       if (call) call.refused = rule;
       return { response: { statusCode: 403, headers: { "content-type": "application/json" }, body: JSON.stringify({ refusedBy: "wasms-constructor", rule }) } };
     };
@@ -147,7 +147,7 @@ export class StateProxy {
 
     const sent = await this.bodyOf(r);
     const classified = classify({ method: r.method, url, headers: r.headers, body: sent });
-    operations = classified.operations;
+    known = classified;
     // A file that a page loads as a part of itself, or that `analyze` reads. What the agent asks for by name counts and is always sent.
     const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, destination, classified);
     const key = isFile && !call && policy.config.cache ? state.files.key(url, r.headers) : undefined;

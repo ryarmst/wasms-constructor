@@ -1,7 +1,7 @@
 // What a person, the web page and the Orchestrator can see and do. The agent cannot reach any of it.
 import * as z from "zod";
 import type { Approval } from "./approvals.js";
-import { check, ConfigError, Exclusion, Rule, type RuleConfig } from "./config.js";
+import { check, ConfigError, Exclusion, PROTECTIONS, Rule, type RuleConfig } from "./config.js";
 import type { Constructor } from "./constructor.js";
 import type { PersonRequest } from "./person.js";
 
@@ -42,6 +42,7 @@ const actions = {
   "/approvals": z.strictObject({ ids: z.array(z.string()).min(1).max(200), choice: z.enum(["once", "run", "always", "refuse"]) }),
   "/hosts": z.strictObject({ host: z.string(), allow: z.boolean() }),
   "/rules": z.strictObject({ rules: z.array(Rule).max(200), version: z.number() }),
+  "/protections": z.strictObject({ approvals: z.boolean().optional(), signOut: z.boolean().optional(), readOnlyCrawl: z.boolean().optional() }),
   "/scope": z.strictObject({ exclude: z.array(Exclusion).max(100).optional(), until: z.iso.datetime({ offset: true }).optional() }),
   "/sign-in": z.strictObject({ state: z.string() }),
   "/take-over": z.strictObject({ state: z.string() }),
@@ -72,6 +73,9 @@ export function snapshot(c: Constructor) {
   return {
     name: config.name,
     paused: policy.paused,
+    protections: policy.protections,
+    /** What each of them does. */
+    aboutProtections: PROTECTIONS,
     scope: { hash: scope.hash, targets: scope.config.targets, exclusions: scope.exclusions, until: scope.config.until, signIn: scope.config.signIn, assets: [...scope.config.assets, ...policy.addedAssets], unlistedAssets: scope.config.unlistedAssets },
     states: c.sessions.map((s) => ({ name: s.name, owner: s.owner, window: s.window, signIn: s.config.signIn, session: s.session, detail: s.detail, unsaved: c.recorder.unsaved(s.name).finished, codes: s.codesUsed })),
     /** Whether this machine has a display for a person's window. */
@@ -153,6 +157,12 @@ export async function act(c: Constructor, path: Path, body: unknown, options: Op
       if (version !== policy.rulesVersion) throw new ConfigError("the rules changed in the meantime. Look at them again.");
       policy.changeRules(rules);
       recorder.log("rules", { rules });
+      break;
+    }
+    case "/protections": {
+      const change = Object.fromEntries(Object.entries(check(actions[path], body, path)).filter(([, on]) => on !== undefined));
+      policy.protect(change);
+      recorder.log("protections", { ...policy.protections });
       break;
     }
     case "/scope": {

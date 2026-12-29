@@ -13,7 +13,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 ## Steps
 
 1. **Look.** Call `status`. Sign in each State that has a sign-in. When a sign-in waits for a person, a person has taken a State over, or a scan has borrowed a session, go on with the other States. After a person hands a State back, `status` lists the requests they sent. Look at the page again before you go on, because its data may have changed.
-2. **Crawl.** Call `crawl` for every State until nothing is waiting. It opens pages and changes nothing. It opens routes behind `#` as well, and confirms the lead when the address stays. That shows that the route exists, and not that the State may use what is on it. It leaves out pages that only scripts name and that look like a sign-out. Their leads stay open.
+2. **Crawl.** Call `crawl` for every State until nothing is waiting. It opens pages and changes nothing. It opens routes behind `#` as well, and confirms the lead when the address stays. That shows that the route exists, and not that the State may use what is on it. It leaves out pages that only scripts name and that look like a sign-out. Their leads stay open. `status` names the protections that the operator turned off. Without `approvals`, nothing waits for a person, so you alone decide whether a delete is meant.
 3. **Save and map.** Call `save_capture`. Import each HAR file with the `wasms` tools and fix what its checks report. The context file beside the HAR has the right State of each entry.
 4. **Analyze.** Call `analyze`. It reads scripts and answers, fetches scripts that were named but not loaded, and adds leads. Read the places it could not work out: often one unknown base address explains many of them.
 5. **Explore.** Use the browser for what a crawler cannot do: forms, checkouts, dialogs, settings. Watch the requests that each step reports.
@@ -28,11 +28,15 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 | --- | --- |
 | `request`, `GET` | `send_request` with the lead's id. Fill the gaps with values from recorded answers. |
 | `request`, a write | Prefer the browser, which sends what the application expects. Otherwise use `send_request` with ordinary values on data that belongs to the test account. |
-| `request` that sends a file | `send_request` with the header `Content-Type: multipart/form-data; boundary=x1` and a body that you write out, holding a small harmless text file. End every line of it with `\r\n`, or it cannot be read and needs approval. |
+| `request` that sends a file | `send_request` with the header `Content-Type: multipart/form-data; boundary=x1` and a body that you write out, holding a small harmless text file. The constructor sets the line ends that such a body needs. |
 | `page` | `browser_navigate`, as a State that received it |
 | `path` | Only a string from a script. Try it once with `GET`, or skip it. |
 | `fields` | Find the form or option that sends them. |
 | `operation` | Find what triggers it. Otherwise send the document that the script holds. |
+
+`send_request` adds the application's token against forged requests (CSRF) to a write that brings none, as its pages do, and its answer says so. Leave out made-up tokens. With `csrf: false` it is left out. Some applications end the session of such a request, so sign in again afterwards.
+
+A lead that says `sent as POST with the field _method=patch` is a form. Send it as `POST` with that field, or as `PATCH`.
 
 Leads settle themselves from the traffic when the answer is clear. For a 401 or 403 to a `GET` with a lead's id, a made-up path is tried as well, since many applications answer every path that way. Settle the rest with `leads`, and give the reason. A 404 with a made-up id refutes nothing.
 
@@ -43,4 +47,5 @@ A blocked lead belongs in the model all the same: an Interaction with `origin: i
 - Interactions that were requested, with their Observations for each State.
 - Confirmed leads, and leads with a method and a path, as `inferred`.
 - For the page, the `client` block of its `document` Interface, from `client.json` in the run folder: routes, storage, message listeners, sinks and bundles.
+- How writes are protected against forged requests, in `companionTokens` and `csrf` of the Auth Scheme. `csrf` in `client.json` has the token, where it comes from, how it is sent back, the `SameSite` of the cookies, and what writes without a token got. Send one harmless write as a signed-in State with `csrf: false` to find out what the application does. If it accepts the write, that is a finding.
 - Not: single strings, hosts out of scope, or keys found in scripts. Report keys to the person and do not use them.

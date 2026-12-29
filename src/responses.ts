@@ -1,6 +1,7 @@
 // Finds leads in what an application answered. Works offline.
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { parse as parseYaml } from "yaml";
+import { effectiveMethod } from "./classify.js";
 import { generalise, pageTemplate, withoutAnchor, type NewLead } from "./leads.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
@@ -12,7 +13,7 @@ const STATIC = /\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|m
 export interface Links {
   /** Addresses that a click would open. */
   links: string[];
-  forms: Array<{ method: string; url: string; fields: string[] }>;
+  forms: Array<{ method: string; url: string; fields: string[]; asks?: string }>;
 }
 
 export function readHtml(html: string, base: string): Links {
@@ -37,7 +38,10 @@ export function readHtml(html: string, base: string): Links {
       if ((tagName === "a" || tagName === "area") && attribute(node, "href")) out.links.push(resolve(attribute(node, "href")) ?? "");
       if ((tagName === "iframe" || tagName === "frame") && attribute(node, "src")) out.links.push(resolve(attribute(node, "src")) ?? "");
       if (tagName === "form") out.forms.push((form = { method: (attribute(node, "method") ?? "get").toUpperCase(), url: resolve(attribute(node, "action")) ?? base, fields: [] }));
-      if (form && /^(input|select|textarea|button)$/.test(tagName) && attribute(node, "name")) form.fields.push(attribute(node, "name")!);
+      if (form && /^(input|select|textarea|button)$/.test(tagName) && attribute(node, "name")) {
+        form.fields.push(attribute(node, "name")!);
+        if (attribute(node, "name") === "_method" && form.method === "POST") form.asks = (attribute(node, "value") ?? "").toUpperCase();
+      }
     }
     const below = "childNodes" in node ? node.childNodes : [];
     for (let i = below.length - 1; i >= 0; i--) stack.push({ node: below[i]!, ...(form ? { form } : {}) });
@@ -115,8 +119,9 @@ export function readResponse(url: string, type: string, text: string, isTarget: 
       ...links.filter(inScope).map((l) => page(l, "response")),
       ...forms.filter((f) => inScope(f.url)).map((f): Found => {
         const u = new URL(f.url);
-        const method = f.method === "POST" ? "POST" : "GET";
-        return { kind: "request", method, url: `${u.origin}${generalise(u.pathname)}`, ...(method === "GET" ? { query: f.fields } : { body: f.fields }), how: "response" };
+        const sent = f.method === "POST" ? "POST" : "GET";
+        const method = effectiveMethod({ methods: [sent, f.asks ?? ""] });
+        return { kind: "request", method, ...(method === sent ? {} : { sentAs: "POST" as const }), url: `${u.origin}${generalise(u.pathname)}`, ...(method === "GET" ? { query: f.fields } : { body: f.fields }), how: "response" };
       }),
     ];
   }

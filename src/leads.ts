@@ -9,7 +9,10 @@ export interface Lead {
   id: string;
   /** request: method and path. page: a link to visit. path: only a string. fields: more members for a known request. */
   kind: "request" | "page" | "path" | "fields" | "operation";
+  /** What the server acts on. */
   method?: string;
+  /** A form can only send POST, and asks for the method in a field `_method`. */
+  sentAs?: "POST";
   /** Gaps are written {name}. */
   url: string;
   /** The beginning of the address is not known. */
