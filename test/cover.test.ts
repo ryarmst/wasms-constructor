@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { analyze } from "../src/analysis.js";
 import type { Constructor } from "../src/constructor.js";
 import { listen } from "../src/http.js";
 import { generalise, Leads, pattern } from "../src/leads.js";
@@ -122,6 +123,7 @@ describe("the tools", () => {
   it("offers the guide", async () => {
     const { messages } = await agent.getPrompt({ name: "guide" });
     expect(JSON.stringify(messages)).toContain("Settling a lead");
+    expect(await call("guide", {})).toContain("Settling a lead");
   });
 
   it("analyzes a recording without the application", async () => {
@@ -139,6 +141,20 @@ describe("leads", () => {
     expect("http://a/x/1/2/y").not.toMatch(pattern({ url: "http://a/x/{id}/y" }));
     expect("/rest/users/9").toMatch(pattern({ url: "/users/{}", baseUnknown: true }));
     expect(generalise("/orders/1042/lines/ORD-1234/3f2b8c1e-aaaa-bbbb-cccc-1234567890ab/v1")).toBe("/orders/{id}/lines/{id}/{id}/v1");
+  });
+
+  it("keeps the routes of one target apart from another's, and moves those that began too long", async () => {
+    const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
+    const route = (url: string) => leads.add({ kind: "page", method: "GET", url, note: "client-side route", from: [{ how: "script", where: "a.js" }] }).lead;
+    route("http://a/#/other");
+    route("http://long.test/no/such#/orders");
+    leads.settle(route("http://long.test/no/such#/users").id, "confirmed", "the page");
+    const urls = () => leads.all.map((l) => l.url).sort();
+    const read = (routeBase?: string) => analyze({ scripts: [], exchanges: [], origin: "http://long.test", isTarget: () => true, leads, routeBase });
+    await read();
+    expect(urls()).toEqual(["http://a/#/other", "http://long.test/no/such#/orders", "http://long.test/no/such#/users"]);
+    await read("http://long.test/#");
+    expect(urls()).toEqual(["http://a/#/other", "http://long.test/#/orders", "http://long.test/no/such#/users"]);
   });
 
   it("does not take the page of a single-page application for a confirmation", () => {

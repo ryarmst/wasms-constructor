@@ -11,7 +11,7 @@ import { classify } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
 import { Dialer, systemLookup, type Lookup } from "./dialer.js";
-import { Leads, pageTemplate, routeOf, withoutAnchor, type Lead } from "./leads.js";
+import { Leads, pageTemplate, routeOf, shortest, withoutAnchor, type Lead } from "./leads.js";
 import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
 import { bare, outsideOf, Policy } from "./policy.js";
@@ -59,6 +59,7 @@ interface Frontier {
 }
 
 export interface Crawled {
+  /** The status is 0 when only the route changed, so that nothing was loaded. */
   pages: Array<{ url: string; status: number; title: string }>;
   waiting: number;
   notOpened: Array<{ url: string; why: string }>;
@@ -349,7 +350,8 @@ export class Constructor {
     const url = URL.canParse(address) ? new URL(address) : undefined;
     const route = url && this.policy.isTarget(url) ? routeOf(url) : undefined;
     if (route === undefined) return;
-    this.routeBase ??= url!.href.slice(0, -route.length).replace(url!.search, "");
+    // The scripts are read as those of the first target.
+    if (url!.origin === this.origin) this.routeBase = shortest([this.routeBase, url!.href.slice(0, -route.length).replace(url!.search, "")]);
     if (this.routes.size < 5000) this.routes.set(address, state);
     this.leads.opened(address, state);
   }
@@ -463,7 +465,6 @@ export class Constructor {
       session.readOnly = true;
       const since = Date.now();
       const pages: Crawled["pages"] = [];
-      let status = 0;
       try {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
@@ -479,10 +480,9 @@ export class Constructor {
             const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
             // Only the route changed, so nothing was loaded and the page draws itself again.
             if (!response) await new Promise((r) => setTimeout(r, 300));
-            else status = response.status();
             await this.settle(session.name);
             this.sawPage(page.url(), session.name);
-            pages.push({ url: page.url(), status, title: await page.title() });
+            pages.push({ url: page.url(), status: response?.status() ?? 0, title: await page.title() });
             for (const frame of page.frames()) if (/^https?:/.test(frame.url())) for (const link of readHtml(await frame.content(), frame.url()).links) add(link);
           } catch (err) {
             // A download ends a navigation with an error, and was recorded all the same.

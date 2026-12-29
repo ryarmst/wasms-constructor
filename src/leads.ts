@@ -70,6 +70,12 @@ export function withoutAnchor(url: URL): URL {
   return url;
 }
 
+/** What stands before the route in an address such as `http://host/app#/orders`. */
+export const routeBaseOf = (url: string): string | undefined => /^[^#]*#!?(?=\/)/.exec(url)?.[0];
+
+/** Many servers answer any path with the same page, which then gives itself addresses such as `/no/such/page#/orders`. */
+export const shortest = (bases: Array<string | undefined>): string | undefined => bases.filter((b) => b !== undefined).sort((a, b) => a.length - b.length)[0];
+
 /** The kind of page behind an address, as a lead names it. */
 export function pageTemplate(url: URL): string {
   const route = routeOf(url);
@@ -174,13 +180,9 @@ export class Leads {
     for (const lead of this.matching({ method: "GET", url: address, operations: [] })) if (lead.kind === "page" && lead.status === "open") this.settle(lead.id, "confirmed", "the page", `opened as ${state}, and the address stayed`);
   }
 
-  /** Where the routes of an application begin that keeps them behind `#`, such as `http://host/app#`. */
-  get routeBase(): string | undefined {
-    for (const l of this.all) {
-      const base = l.kind === "page" && l.from.some((f) => f.how !== "script") ? /^[^#]*#!?(?=\/)/.exec(l.url)?.[0] : undefined;
-      if (base) return base;
-    }
-    return undefined;
+  /** Where the routes of the application at `origin` begin when it keeps them behind `#`, such as `http://host/app#`. */
+  routeBase(origin: string): string | undefined {
+    return shortest(this.all.map((l) => (l.kind === "page" && l.url.startsWith(`${origin}/`) ? routeBaseOf(l.url) : undefined)));
   }
 
   refused(seen: Pick<Seen, "method" | "url" | "operations">, rule: string) {

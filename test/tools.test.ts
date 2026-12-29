@@ -155,6 +155,10 @@ it("explains rules without sending, and shows refusals in status", async () => {
   const before = app.hits.length;
   expect(await call("check_rules", { method: "DELETE", url: "/api/orders/1" })).toBe("Refused: destructive (needs a person's approval)\nKind: destructive");
   expect(await call("check_rules", { method: "GET", url: "http://example.com/" })).toContain("not a target");
+  expect(await call("check_rules", { method: "POST", url: "/api/orders" })).toContain("No body was given");
+  // What is refused stays refused with a body.
+  for (const [method, url] of [["POST", "http://example.com/"], ["DELETE", "/api/orders/1"]]) expect(await call("check_rules", { method, url })).not.toContain("No body was given");
+  expect(await call("check_rules", { method: "POST", url: "/api/orders", body: "{}" })).not.toContain("No body was given");
   expect(app.hits).toHaveLength(before);
   expect(await call("status")).toMatch(/Refused:[\s\S]*POST [^\n]*\/api\/profile \(no identity changes/);
   expect(await call("browser_navigate", { state: "Anonymous", url: "file:///etc/passwd" })).toContain("only http and https");
@@ -182,4 +186,11 @@ it("keeps sessions and tokens over a restart", async () => {
   } finally {
     await again.stop();
   }
+});
+
+it("leaves the colours of a terminal out of an error", async () => {
+  await call("browser_navigate", { state: "Anonymous", url: "/" });
+  const result = (await agent.callTool({ name: "browser_type", arguments: { state: "Anonymous", ref: "e1", text: "x" } })) as { content: Array<{ text: string }>; isError?: boolean };
+  expect(result.isError).toBe(true);
+  expect(result.content[0]!.text).not.toContain("\u001b");
 });

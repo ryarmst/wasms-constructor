@@ -236,7 +236,7 @@ The cache makes that less likely. A file that a State has received is not reques
 
 ## Discover what the traffic does not show
 
-The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is the whole method, and the server also offers it as the prompt `guide`.
+The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is the whole method. The agent reads it with the tool `guide`. The server also offers it as a prompt of that name, for harnesses where a person chooses prompts.
 
 | Tool | Does |
 | --- | --- |

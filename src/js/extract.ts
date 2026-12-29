@@ -58,6 +58,8 @@ export interface Extracted {
 
 const MAX_SCRIPT = 12 * 1024 * 1024;
 const MAX_EXPANSIONS = 4000;
+/** What a client for requests is usually called. */
+const CLIENT = /^(axios|http|api|client|request|ajax)$/i;
 const VERBS = new Set(["get", "post", "put", "patch", "delete", "del", "head", "options", "getJSON"]);
 const HTTP = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)$/;
 const CLIENT_OPTIONS = new Set(["params", "headers", "searchParams", "json", "body", "data", "signal", "timeout", "responseType", "withCredentials", "query", "method", "url", "baseURL", "transformResponse", "cache", "credentials", "onUploadProgress"]);
@@ -248,11 +250,14 @@ class Extraction {
       const method = name === "del" ? "DELETE" : name === "getJSON" ? "GET" : name.toUpperCase();
       this.expand(n, (env) => {
         const url = this.r.texts(args[0], env);
-        const isPath = url.some((t) => typeof t[0] === "string" && /^(\/|https?:\/\/)[\w{]/.test(textOf(t)));
+        // `x.get("./name")` is often a module or a file. A client is known by its name, and a write by its method.
+        // Maps have a `delete` too, so a minified client needs a longer path for that.
+        const dotted = CLIENT.test(nameOf(callee.object)) || /^(POST|PUT|PATCH)$/.test(method) ? /^\.\/[\w{]/ : method === "DELETE" ? /^\.\/[\w{][^/]*\/./ : undefined;
+        const isPath = url.some((t) => typeof t[0] === "string" && (/^(\/|https?:\/\/)[\w{]/.test(textOf(t)) || dotted?.test(textOf(t))));
         if (!isPath && base === undefined) {
           // A wrapper of a client that could not be followed is still worth its callers.
           const first = url[0]?.[0];
-          return typeof first === "object" && first.param && /^(axios|http|api|client|request|ajax)$/i.test(nameOf(callee.object)) ? this.found("http", env, { url: args[0], method, base, body: args[1] }) : undefined;
+          return typeof first === "object" && first.param && CLIENT.test(nameOf(callee.object)) ? this.found("http", env, { url: args[0], method, base, body: args[1] }) : undefined;
         }
         const withBody = /^(POST|PUT|PATCH)$/.test(method);
         const second = args[1] && this.r.follow(args[1], env).find((r) => r.node.type === "ObjectExpression");
@@ -460,7 +465,9 @@ class Extraction {
     for (const u of found.urls) {
       const whole = textOf(u);
       if (/^(blob|data|about|file|(chrome|moz)[\w-]*):/.test(whole) || (/^[^?{]*$/.test(whole) && STATIC.test(whole))) continue;
-      const [address = "", search = ""] = whole.split("#")[0]!.replace(/^(https?|wss?):\/\/(?=[/:]|$):?/, "").replace(/([^:])\/{2,}/g, "$1/").split(/\?(.*)/s);
+      let [address = "", search = ""] = whole.split("#")[0]!.replace(/^(https?|wss?):\/\/(?=[/:]|$):?/, "").replace(/([^:])\/{2,}/g, "$1/").split(/\?(.*)/s);
+      // Relative to the page, which for an application with a base address of "." is its root.
+      if (address.startsWith("./")) address = address.slice(1);
       const path = address.replace(/^(https?|wss?):\/\/[^/]*/, "");
       const known = /[A-Za-z]/.test(path.replace(/\{[^}]*\}/g, ""));
       if (!known) {

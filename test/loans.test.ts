@@ -301,7 +301,9 @@ describe("a loan", () => {
     await open();
     const { loan } = await api("/loans", { state: "Alice" });
     expect(await api("/loans/return", { id: loan.id, session: { cookies: [{ name: "x", value: "1", domain: "other.example" }] } })).toMatchObject({ valid: true, ignored: ["cookie x of other.example"] });
-    expect(await me()).toMatchObject({ status: 200 });
+    // This failed once under load, for a reason that was not found. The message shows the answer if it does again.
+    const got = await me();
+    expect(got, "status" in got ? `${got.status} ${got.body.toString().slice(0, 300)}` : got.refused).toMatchObject({ status: 200 });
     expect(app.logins).toBe(1);
   }, 20_000);
 
