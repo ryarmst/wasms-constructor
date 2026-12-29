@@ -6,7 +6,7 @@ import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
-import { hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
+import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
 import { classify, effectiveMethod } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
@@ -529,21 +529,11 @@ export class Constructor {
         const page = await (await this.browserOf(runtime)).page();
         if (start || !frontier.seen.size) add(start ?? "/");
         for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
-        const open = async (url: string) => {
-          const go = () => page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
-          try {
-            return await go();
-          } catch (err) {
-            // The page before was a download or an error, and the browser was not done with it.
-            if (/interrupted by another navigation/.test((err as Error).message)) return go();
-            throw err;
-          }
-        };
         while (pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
           const url = nextOf(frontier);
           if (!url) break;
           try {
-            const response = await open(url);
+            const response = await goTo(page, url, { waitUntil: "domcontentloaded", timeout: 8000 });
             // Only the route changed, so nothing was loaded and the page draws itself again.
             if (!response) await new Promise((r) => setTimeout(r, 300));
             await this.settle(session.name);
@@ -553,7 +543,6 @@ export class Constructor {
           } catch (err) {
             // A download ends a navigation with an error, and was recorded all the same.
             notOpened.push({ url, why: (err as Error).message.split("\n")[0]!.slice(0, 200) });
-            await page.goto("about:blank").catch(() => {});
           }
         }
         // Whatever the last page still has to send goes out now, while writes are held back.

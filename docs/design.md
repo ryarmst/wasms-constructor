@@ -781,7 +781,8 @@ From a trial on an application that answers with pages (Redmine 6.1.7):
 | Protections can be turned off, each or all | Most runs are against isolated test systems |
 | A form with a `_method` field gives a lead with that method | Changing and deleting at one address were one lead, listed as `POST` |
 | `send_request` adds the application's CSRF token, and `client.json` says how the application uses it | A write without it got 422 and lost the session |
-| `crawl` opens new kinds of page first, with a limit for each path, and tries again after a download | Sorted and filtered lists took two thirds of 1,509 requests, and about 65 pages were lost after downloads |
+| `crawl` opens new kinds of page first, with a limit for each path | Sorted and filtered lists took two thirds of 1,509 requests |
+| The browser waits for its error page before it opens the next address | After an error without a body, the pages that followed were lost, about 65 in the trial |
 | Line ends of a multipart body are corrected | Uploads were refused as unreadable although the guide explained them |
 
 ### 2026-12-28

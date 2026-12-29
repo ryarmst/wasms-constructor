@@ -1,5 +1,5 @@
 import type { Locator, Page } from "playwright";
-import type { StateBrowser } from "./browser.js";
+import { goTo, type StateBrowser } from "./browser.js";
 import type { StateConfig } from "./config.js";
 import type { Secret } from "./secrets.js";
 import type { StateSession } from "./state.js";
@@ -68,7 +68,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   const page = await browser.page();
   state.signInValues = [username, password];
   typed([username, password]);
-  await page.goto(loginUrl, { waitUntil: "domcontentloaded" });
+  await goTo(page, loginUrl, { waitUntil: "domcontentloaded" });
 
   const passwordField = () => visible(page, config.fields.password ? [config.fields.password] : PASSWORD);
   const codeField = () => visible(page, config.fields.code ? [config.fields.code] : CODE);

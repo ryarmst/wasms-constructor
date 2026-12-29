@@ -58,7 +58,8 @@ beforeAll(async () => {
       if (path === "/login") return page(`<form method="post" action="/login"><input type="hidden" name="authenticity_token" value="${session.token}"><label>User <input name="username"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>`);
       if (path === "/me") return session.user ? page(session.user) : answer(302, "", { location: "/login" });
       if (path === "/export") return answer(200, "a,b", { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=x.csv" });
-      if (path === "/") return page(`<a href="/export">Export</a><a href="/after">After</a><a href="/logout">Leave</a><a href="/list">List</a>${["orders", "users", "reports", "files"].map((a) => `<a href="/index.php?action=${a}">${a}</a>`).join("")}<a href="/last">Last</a>`);
+      if (path === "/") return page(`<a href="/export">Export</a><a href="/gone">Gone</a><a href="/after">After</a><a href="/logout">Leave</a><a href="/list">List</a>${["orders", "users", "reports", "files"].map((a) => `<a href="/index.php?action=${a}">${a}</a>`).join("")}<a href="/last">Last</a>`);
+      if (path === "/gone") return void response.writeHead(404, cookie).end();
       if (path === "/list") return page(list.map((q) => `<a href="/list?${q}">x</a>`).join(""));
       if (path === "/last") return page(`<form method="post" action="/posts/7"><input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="x"><input name="title"></form><form method="post" action="/posts/7"><input type="hidden" name="_method" value="delete"><button>x</button></form><form method="post" action="/posts"><input name="title"></form>`);
       return page("page");
@@ -91,11 +92,10 @@ describe("a crawl", () => {
     expect(paths.indexOf("/last")).toBeLessThan(paths.indexOf(sorted[1]!));
   });
 
-  it("goes on after a download with the next page", async () => {
-    // The page after the download was opened above, and nothing else was lost.
-    const { notOpened } = await c.crawl("Max", 200);
-    expect(notOpened.filter((n) => !n.url.endsWith("/export")).map((n) => n.why)).toEqual(["keep sessions alive"]);
-    expect(hits.map((h) => h.url)).toContain("/after");
+  it("goes on with the next page after a download and after an error without a body", async () => {
+    const { pages, notOpened } = await c.crawl("Max", 200);
+    expect(notOpened.map((n) => n.url.slice(origin.length)).sort()).toEqual(["/export", "/gone", "/logout"]);
+    expect(pages.map((p) => p.url)).toContain(`${origin}/after`);
   });
 });
 

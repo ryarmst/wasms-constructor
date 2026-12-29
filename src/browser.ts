@@ -48,6 +48,19 @@ interface StackTrace {
 }
 
 /** The browser of one State: a context, and the page the agent is looking at. */
+/**
+ * Opens an address. For an error without a body the browser shows a page of its own, a moment after the navigation has
+ * failed. A navigation that starts before that is lost, and so is each one after it.
+ */
+export async function goTo(page: Page, url: string, options: Parameters<Page["goto"]>[1] = {}) {
+  try {
+    return await page.goto(url, options);
+  } catch (err) {
+    if (/net::ERR_/.test((err as Error).message)) await page.waitForURL((u) => u.protocol === "chrome-error:", { waitUntil: "commit", timeout: 1000 }).catch(() => {});
+    throw err;
+  }
+}
+
 export class StateBrowser {
   private current?: Page;
   private opening: Promise<Page> | undefined;
