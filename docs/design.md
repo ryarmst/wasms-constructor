@@ -609,7 +609,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 
 ### Other sources of leads
 
-- **Responses:** links, ids that fit another path, and hosts.
+- **Responses:** links, forms, elements that send a request through Rails, Turbo, Unpoly or htmx attributes, ids that fit another path, and hosts.
 - **Documents:** `robots.txt`, the sitemap, OpenAPI, WSDL, and GraphQL introspection if the server answers it.
 - **Source code:** the agent reads it and records routes as leads. Comparing them with confirmed Interactions shows which code is exposed.
 - **A person,** through the web page or a "follow up" suggestion.
@@ -780,6 +780,7 @@ From a trial on an application that answers with pages (Redmine 6.1.7):
 | A write whose name says that it deletes is destructive | `POST /boards/1/topics/5/destroy` ran as an ordinary write |
 | Protections can be turned off, each or all | Most runs are against isolated test systems |
 | A form with a `_method` field gives a lead with that method | Changing and deleting at one address were one lead, listed as `POST` |
+| Links that send another method (`data-method`, `data-turbo-method`, `up-method`, `hx-post` and so on) give a lead for that request, and `crawl` leaves them alone | 23 routes were named only by such links and were missed. 24 requests of the crawl opened an address that nothing else links to. |
 | `send_request` adds the application's CSRF token, and `client.json` says how the application uses it | A write without it got 422 and lost the session |
 | `crawl` opens new kinds of page first, with a limit for each path | Sorted and filtered lists took two thirds of 1,509 requests |
 | The browser waits for its error page before it opens the next address | After an error without a body, the pages that followed were lost, about 65 in the trial |

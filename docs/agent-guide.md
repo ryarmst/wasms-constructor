@@ -36,7 +36,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 
 `send_request` adds the application's token against forged requests (CSRF) to a write that brings none, as its pages do, and its answer says so. Leave out made-up tokens. With `csrf: false` it is left out. Some applications end the session of such a request, so sign in again afterwards.
 
-A lead that says `sent as POST with the field _method=patch` is a form. Send it as `POST` with that field, or as `PATCH`.
+A lead that says `sent as POST with the field _method=patch` is a form, or a link that a script of the page turns into one, such as `data-method` in Rails. Send it as `POST` with that field, or as `PATCH`. `crawl` does not open such links. In the model it is an Interaction with `method: POST`, and with a `discriminator` for `_method`, so that editing and deleting at one address stay apart. The importer sets it.
 
 Leads settle themselves from the traffic when the answer is clear. For a 401 or 403 to a `GET` with a lead's id, a made-up path is tried as well, since many applications answer every path that way. Settle the rest with `leads`, and give the reason. A 404 with a made-up id refutes nothing.
 

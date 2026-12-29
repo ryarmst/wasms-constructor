@@ -13,11 +13,18 @@ const STATIC = /\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|m
 export interface Links {
   /** Addresses that a click would open. */
   links: string[];
-  forms: Array<{ method: string; url: string; fields: string[]; asks?: string }>;
+  forms: Array<{ method: "GET" | "POST"; url: string; fields: string[]; asks?: string }>;
+  /** What sends another request than its address says, by a script of the page. */
+  actions: Array<{ method: string; url: string; fields: string[]; asks?: string }>;
 }
 
+/** Attributes with which libraries give a link a method: Rails and those after it, Turbo, Unpoly. */
+const LINK_METHOD = ["data-method", "data-turbo-method", "up-method"];
+/** htmx sends from any element. */
+const HTMX = /^(?:data-)?hx-(get|post|put|patch|delete)$/;
+
 export function readHtml(html: string, base: string): Links {
-  const out: Links = { links: [], forms: [] };
+  const out: Links = { links: [], forms: [], actions: [] };
   const attribute = (e: Element, name: string) => e.attrs.find((a) => a.name === name)?.value;
   const resolve = (href: string | undefined) => {
     try {
@@ -27,6 +34,26 @@ export function readHtml(html: string, base: string): Links {
       return undefined;
     }
   };
+  /** The request of an element that a library handles, or nothing when it is an ordinary one. */
+  const action = (e: Element): Links["actions"][number] | undefined => {
+    const htmx = e.attrs.find((a) => HTMX.test(a.name));
+    if (htmx) {
+      const url = resolve(htmx.value);
+      return url ? { method: HTMX.exec(htmx.name)![1]!.toUpperCase(), url, fields: [] } : undefined;
+    }
+    const by = LINK_METHOD.find((name) => attribute(e, name));
+    const method = (by && attribute(e, by)!.toUpperCase()) || "GET";
+    const remote = ["", "true"].includes(attribute(e, "data-remote") ?? "false");
+    // With data-remote, other elements than links name their address in data-url.
+    const address = e.tagName === "a" || e.tagName === "area" ? attribute(e, "href") : remote ? attribute(e, "data-url") : undefined;
+    if (address === undefined || !METHODS.has(method.toLowerCase()) || (method === "GET" && e.tagName === "a")) return undefined;
+    const url = resolve(address);
+    if (!url) return undefined;
+    const fields = [...new URLSearchParams(attribute(e, "data-params") ?? "").keys()];
+    if (e.tagName !== "a" && attribute(e, "name")) fields.push(attribute(e, "name")!);
+    // Without data-remote the script fills in a form, which can only send POST. With it, or with Turbo, the request has the method itself.
+    return by === "data-method" && !remote && method !== "POST" && method !== "GET" ? { method: "POST", url, fields: ["_method", ...fields], asks: method } : { method, url, fields };
+  };
   // A stack, because a page can nest its elements as deeply as it likes.
   const stack: Array<{ node: DefaultTreeAdapterTypes.Node; form?: Links["forms"][number] }> = [{ node: parse(html) }];
   while (stack.length) {
@@ -35,9 +62,12 @@ export function readHtml(html: string, base: string): Links {
     if ("tagName" in node) {
       const { tagName } = node;
       if (tagName === "base" && attribute(node, "href")) base = resolve(attribute(node, "href")) ?? base;
-      if ((tagName === "a" || tagName === "area") && attribute(node, "href")) out.links.push(resolve(attribute(node, "href")) ?? "");
+      const sends = action(node);
+      if (sends) out.actions.push(sends);
+      // A link that htmx loads into the page is a page of its own as well.
+      if ((!sends || sends.method === "GET") && (tagName === "a" || tagName === "area") && attribute(node, "href")) out.links.push(resolve(attribute(node, "href")) ?? "");
       if ((tagName === "iframe" || tagName === "frame") && attribute(node, "src")) out.links.push(resolve(attribute(node, "src")) ?? "");
-      if (tagName === "form") out.forms.push((form = { method: (attribute(node, "method") ?? "get").toUpperCase(), url: resolve(attribute(node, "action")) ?? base, fields: [] }));
+      if (tagName === "form") out.forms.push((form = { method: /^post$/i.test(attribute(node, "method") ?? "") ? "POST" : "GET", url: resolve(attribute(node, "action")) ?? base, fields: [] }));
       if (form && /^(input|select|textarea|button)$/.test(tagName) && attribute(node, "name")) {
         form.fields.push(attribute(node, "name")!);
         if (attribute(node, "name") === "_method" && form.method === "POST") form.asks = (attribute(node, "value") ?? "").toUpperCase();
@@ -114,15 +144,18 @@ export function readResponse(url: string, type: string, text: string, isTarget: 
   };
   const { pathname, origin } = new URL(url);
   if (/html/i.test(type)) {
-    const { links, forms } = readHtml(text, url);
+    const { links, forms, actions } = readHtml(text, url);
+    const request = (f: Links["actions"][number]): Found => {
+      const u = new URL(f.url);
+      const method = effectiveMethod({ methods: [f.method, f.asks ?? ""] });
+      const inAddress = [...new Set(u.searchParams.keys())];
+      return { kind: "request", method, ...(method === f.method ? {} : { sentAs: "POST" as const }), url: `${u.origin}${generalise(u.pathname)}`, ...(method === "GET" ? { query: [...inAddress, ...f.fields] } : { query: inAddress, body: f.fields }), how: "response" };
+    };
     return [
       ...links.filter(inScope).map((l) => page(l, "response")),
-      ...forms.filter((f) => inScope(f.url)).map((f): Found => {
-        const u = new URL(f.url);
-        const sent = f.method === "POST" ? "POST" : "GET";
-        const method = effectiveMethod({ methods: [sent, f.asks ?? ""] });
-        return { kind: "request", method, ...(method === sent ? {} : { sentAs: "POST" as const }), url: `${u.origin}${generalise(u.pathname)}`, ...(method === "GET" ? { query: f.fields } : { body: f.fields }), how: "response" };
-      }),
+      ...forms.filter((f) => inScope(f.url)).map(request),
+      // One address shows how the parameters are filled in.
+      ...actions.filter((a) => inScope(a.url)).map((a): Found => ({ ...request(a), example: a.url })),
     ];
   }
   if (pathname === "/robots.txt" && /text\/plain/i.test(type)) return [...text.matchAll(/^\s*(?:dis)?allow:\s*(\/[^\s*$#]*)/gim)].map((m) => new URL(m[1]!, origin).href).filter((h) => inScope(h) && new URL(h).pathname !== "/").map((h) => page(h, "document"));

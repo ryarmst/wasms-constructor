@@ -271,7 +271,7 @@ The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is t
 
 | Tool | Does |
 | --- | --- |
-| `crawl` | Opens links as a State, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. |
+| `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. |
 | `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
 

@@ -61,7 +61,7 @@ beforeAll(async () => {
       if (path === "/") return page(`<a href="/export">Export</a><a href="/gone">Gone</a><a href="/after">After</a><a href="/logout">Leave</a><a href="/list">List</a>${["orders", "users", "reports", "files"].map((a) => `<a href="/index.php?action=${a}">${a}</a>`).join("")}<a href="/last">Last</a>`);
       if (path === "/gone") return void response.writeHead(404, cookie).end();
       if (path === "/list") return page(list.map((q) => `<a href="/list?${q}">x</a>`).join(""));
-      if (path === "/last") return page(`<form method="post" action="/posts/7"><input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="x"><input name="title"></form><form method="post" action="/posts/7"><input type="hidden" name="_method" value="delete"><button>x</button></form><form method="post" action="/posts"><input name="title"></form>`);
+      if (path === "/last") return page(`<form method="post" action="/posts/7"><input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="x"><input name="title"></form><form method="post" action="/posts/7"><input type="hidden" name="_method" value="delete"><button>x</button></form><form method="post" action="/posts"><input name="title"></form><a data-method="delete" data-confirm="Sure?" href="/links/7">Delete</a><a data-method="put" data-remote="true" href="/links/7?done=1">Done</a><a data-method="get" data-remote="true" href="/links/new">New</a><a data-turbo-method="patch" href="/links/7/move">Move</a><button hx-post="/links/7/like">Like</button><select name="by" data-remote="true" data-method="post" data-url="/links/sort"></select>`);
       return page("page");
     });
   });
@@ -85,6 +85,8 @@ describe("a crawl", () => {
     const paths = pages.map((p) => p.url.slice(origin.length));
     expect(waiting).toBe(0);
     // Every page of index.php, since its parameter says which one it is.
+    // A link that a script turns into a write is none.
+    expect(paths.filter((p) => p.startsWith("/links"))).toEqual(["/links/new"]);
     for (const p of ["/after", "/last", "/index.php?action=orders", "/index.php?action=users", "/index.php?action=reports", "/index.php?action=files"]) expect(paths).toContain(p);
     const sorted = paths.filter((p) => p.startsWith("/list?"));
     expect(sorted.length).toBeLessThanOrEqual(8);
@@ -103,6 +105,13 @@ it("takes a form that asks for another method as that method", async () => {
   await c.analyze("Anonymous");
   const found = c.leads.all.filter((l) => l.kind === "request" && l.url.includes("/posts")).map((l) => `${l.method} ${l.url.slice(origin.length)} ${l.sentAs ?? ""}`);
   expect(found.sort()).toEqual(["DELETE /posts/{id} POST", "PATCH /posts/{id} POST", "POST /posts "]);
+  expect(c.leads.all.filter((l) => l.kind === "request" && l.url.includes("/links")).map((l) => [l.method, l.url.slice(origin.length), l.sentAs ?? "", ...l.query, ...l.body, l.example!.slice(origin.length)].join(" ")).sort()).toEqual([
+    "DELETE /links/{id} POST _method /links/7",
+    "PATCH /links/{id}/move  /links/7/move",
+    "POST /links/sort  by /links/sort",
+    "POST /links/{id}/like  /links/7/like",
+    "PUT /links/{id}  done /links/7?done=1",
+  ]);
   // The traffic is read in the same way.
   await c.send({ state: "Anonymous", method: "POST", url: "/posts/7", headers: FORM, body: "_method=patch&title=x" });
   const of = (method: string) => c.leads.all.find((l) => l.kind === "request" && l.method === method && l.url.includes("/posts/"))!;
