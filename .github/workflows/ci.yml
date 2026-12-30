@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Not ubuntu-latest: Playwright installs the system libraries only for the releases that it knows.
+    # Not Playwright's image either: the container tests need the runner's Docker.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install the browser that belongs to this version of Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Say what is tested with
+        run: |
+          node --version
+          npx playwright --version
+          "$(node -p 'require("playwright").chromium.executablePath()')" --version
+          docker version --format 'Docker {{.Server.Version}}'
+      - run: npm run typecheck
+      # A display for the tests with a window. Few workers, since each has a browser and some tests are timed.
+      - name: Tests
+        run: xvfb-run --auto-servernum npm test -- --maxWorkers=2

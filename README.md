@@ -322,3 +322,5 @@ npm run typecheck && npm test
 `test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), `test/real.test.ts` public targets, limits, the cache and routes behind `#`, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
 
 Without a display, `test/window.test.ts` opens its windows hidden. To test it with real ones there, run it through `xvfb-run`.
+
+On GitHub, [`ci.yml`](.github/workflows/ci.yml) runs all tests for every pull request and for `main`, with the browser that belongs to the installed Playwright, a display and Docker.
