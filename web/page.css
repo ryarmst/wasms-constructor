@@ -32,6 +32,8 @@ img { display: block; max-width: 100%; max-height: 22rem; margin: .5rem 0; borde
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: .3rem .6rem .3rem 0; text-align: left; border-bottom: 1px solid var(--line); }
 ul, ol { margin: 0; padding-left: 1.2rem; }
+.plain input { margin: 0 .5rem 0 0; }
+.plain { padding: 0; list-style: none; }
 li { margin: .2rem 0; overflow-wrap: anywhere; }
 #narrow { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: .8rem 0 .4rem; }
 #narrow label { display: grid; font-size: .85rem; }

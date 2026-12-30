@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { agentFolder, openForAgent } from "./agent.js";
 import { analyze, type KnownScript } from "./analysis.js";
 import type { Approval } from "./approvals.js";
-import { ConfigError, loadConfig, parseConfig, withRule } from "./config.js";
+import { ConfigError, PROTECTIONS, type Protection, loadConfig, parseConfig, withRule } from "./config.js";
 import { Constructor } from "./constructor.js";
 import { containerArgs, IMAGE, keptOut } from "./container.js";
 import { listen } from "./http.js";
@@ -27,14 +27,16 @@ const USAGE = `Usage:
   wasms-constructor analyze <capture.har> --out <folder>         finds leads in a recording, without sending anything
   wasms-constructor answer <engagement.yaml> <id> [--refuse]     the code is read from the terminal
   wasms-constructor approve <engagement.yaml> <id> [--for-run | --always | --refuse]
+  wasms-constructor protections <engagement.yaml> [on | off] [<name>...]   shows them, or turns all or the named ones on or off
 
 A State with "signIn: person", or one that a person takes over on the web page, opens a browser window on this machine's display.
 agent starts a harness in a container without a network, from which only the MCP servers and the hosts under "agent" can be reached.
 --wasms lets that agent read a WASMS store. --work gives it a folder of yours, --env passes on a variable such as an API key.
---port must be the same for up, requests, answer and approve.
+--port must be the same for up, requests, answer, approve and protections.
+up --unprotected starts with all protections off, for a test system where nothing can be lost. The scope still holds.
 --model takes what a WASMS application folder leaves out, and never adds to the scope.
 With - in place of the file, up reads the engagement from standard input and keeps its runs in the current folder.
-agent, requests, answer and approve also take that run folder, runs/<name>, in place of the file.
+agent, requests, answer, approve and protections also take that run folder, runs/<name>, in place of the file.
 --run-dir uses another run folder. With --json, up prints one line of JSON when it is ready, and everything else to standard error.`;
 
 const folderOf = (file: string, name: string) => join(dirname(resolve(file)), "runs", name);
@@ -54,13 +56,14 @@ interface UpOptions {
   model?: string | undefined;
   engagement?: string | undefined;
   wasms?: string | undefined;
+  unprotected: boolean;
 }
 
 function describeApproval(a: Pick<Approval, "id" | "state" | "method" | "url" | "rule" | "operations" | "headers" | "body" | "hidden" | "always">): string {
   return `[${a.id}] ${a.state} wants to send ${a.method} ${plain(a.url)}${a.operations.length ? ` (${plain(a.operations.join(", "))})` : ""}\n  Held back by: ${plain(a.rule)}${a.headers.length ? `\n  Headers: ${plain(a.headers.join(", "))}` : ""}${a.body ? `\n  Body: ${plain(a.body)}` : ""}${a.hidden ? `\n  ${a.hidden} more bytes are not shown` : ""}${a.always ? `\n  --always adds this rule, for every State, query and body: ${plain(JSON.stringify(a.always.match))}` : ""}`;
 }
 
-async function up(file: string, { port, showBrowser, json, runDir, model, engagement, wasms }: UpOptions) {
+async function up(file: string, { port, showBrowser, json, runDir, model, engagement, wasms, unprotected }: UpOptions) {
   const say = json ? console.error : console.log;
   const config = await loadConfig(file);
   const secrets = new FileSecrets(resolve(dirname(file), config.secretsFile));
@@ -76,6 +79,7 @@ async function up(file: string, { port, showBrowser, json, runDir, model, engage
     tell: (r) => say(`\n${describe(r)}\n  Answer: wasms-constructor answer ${name} ${r.id}${suffix}\n`),
     tellApproval: (a) => c.policy.approvals.watchers || say(`\n${a.state}: ${a.method} ${plain(a.url.slice(0, 200))} waits for approval (${plain(a.rule)})\n  Look: wasms-constructor requests ${name}${suffix}\n`),
   });
+  if (unprotected) c.policy.protect({ approvals: false, signOut: false, readOnlyCrawl: false });
   await c.start();
   let stop!: () => void;
   const stopped = new Promise<void>((done) => (stop = done));
@@ -100,6 +104,7 @@ Watch, approve and answer here. Keep this address from the agent:
 Add it to a harness with:
   claude mcp add --transport http constructor http://127.0.0.1:${http.port}/mcp --header "Authorization: Bearer ${c.tokens.agent}"
 ${agent ? `\nOr start one in the container, where it cannot go around the rules:\n  wasms-constructor agent ${name}\n` : ""}
+${Object.entries(c.policy.protections).some(([, on]) => !on) ? `\nProtections that are off: ${Object.entries(c.policy.protections).filter(([, on]) => !on).map(([n]) => n).join(", ")}\n` : ""}
 Stop with Ctrl+C. Traffic that is not saved yet is saved then.`);
   await stopped;
   await agent?.close();
@@ -171,7 +176,7 @@ async function main() {
   // What comes after -- belongs to the harness, options and all.
   const given = process.argv.slice(2);
   const end = given.includes("--") ? given.indexOf("--") : given.length;
-  const { values, positionals } = parseArgs({ args: given.slice(0, end), allowPositionals: true, options: { wasms: { type: "string" }, work: { type: "string" }, env: { type: "string", multiple: true, default: [] }, image: { type: "string" }, port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, model: { type: "string" }, engagement: { type: "string" }, json: { type: "boolean", default: false }, "run-dir": { type: "string" }, "for-run": { type: "boolean", default: false }, always: { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
+  const { values, positionals } = parseArgs({ args: given.slice(0, end), allowPositionals: true, options: { wasms: { type: "string" }, work: { type: "string" }, env: { type: "string", multiple: true, default: [] }, image: { type: "string" }, port: { type: "string", default: "4747" }, "show-browser": { type: "boolean", default: false }, refuse: { type: "boolean", default: false }, out: { type: "string" }, model: { type: "string" }, engagement: { type: "string" }, json: { type: "boolean", default: false }, "run-dir": { type: "string" }, "for-run": { type: "boolean", default: false }, always: { type: "boolean", default: false }, unprotected: { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
   const [command, file, id] = positionals;
   const port = Number(values.port);
   if (values.help || !command || !file || !Number.isInteger(port)) {
@@ -179,7 +184,7 @@ async function main() {
     process.exitCode = values.help ? 0 : 2;
     return;
   }
-  if (command === "up") return up(file, { port, showBrowser: values["show-browser"]!, json: values.json!, runDir: values["run-dir"], model: values.model, engagement: values.engagement, wasms: values.wasms });
+  if (command === "up") return up(file, { port, showBrowser: values["show-browser"]!, json: values.json!, runDir: values["run-dir"], model: values.model, engagement: values.engagement, wasms: values.wasms, unprotected: values.unprotected! });
   if (command === "agent") return agent(file, { runDir: values["run-dir"], work: values.work, env: values.env!, image: values.image, command: given.slice(end + 1) });
   if (command === "analyze" && values.out) return analyzeFile(file, values.out);
   if (command === "requests") {
@@ -192,6 +197,14 @@ async function main() {
     const choice = values.refuse ? "refuse" : values.always ? "always" : values["for-run"] ? "run" : "once";
     await operator(file, port, "/approvals", { ids: [id], choice });
     return console.log(choice === "refuse" ? "Refused." : "Approved.");
+  }
+  if (command === "protections") {
+    const names = Object.keys(PROTECTIONS) as Protection[];
+    const chosen = positionals.slice(3);
+    const wrong = chosen.find((n) => !names.includes(n as Protection)) ?? (id && !["on", "off"].includes(id) ? id : undefined);
+    if (wrong) throw new ConfigError(`${wrong}: use on or off, and then ${names.join(", ")} or nothing for all of them`);
+    const { state } = id ? ((await operator(file, port, "/protections", Object.fromEntries((chosen.length ? chosen : names).map((n) => [n, id === "on"])))) as { state: ReturnType<typeof snapshot> }) : { state: (await operator(file, port, "/state")) as ReturnType<typeof snapshot> };
+    return console.log(names.map((n) => `${n.padEnd(14)} ${state.protections[n] ? "on " : "off"}  ${PROTECTIONS[n]}`).join("\n"));
   }
   if (command === "answer" && id) {
     if (values.refuse) await operator(file, port, "/requests", { id, refuse: true });

@@ -35,6 +35,37 @@ A request that matches an `ask` rule waits up to 8 seconds for your decision whi
 
 "This request" means the same State, method, address, headers and body. Fields that change each time, such as a CSRF token, may differ, and the page names them. A request too large to show cannot be approved.
 
+### Turn protections off
+
+Three protections can be switched, each for itself or all together. All are on at first. On an isolated test system where nothing can be lost, turn them off, and the run needs nobody.
+
+| Protection | On | Off |
+| --- | --- | --- |
+| `approvals` | A request that matches an `ask` rule, or no rule, waits for a person | It is sent, and logged with the rule and `approvals are off` |
+| `signOut` | A crawl leaves out addresses that look like a sign-out, if only a script names them or if `approvals` is off | A crawl opens them, unless a rule holds them back |
+| `readOnlyCrawl` | Pages cannot write during a crawl | The rules decide about what pages send by themselves. A crawl still sends no form. |
+
+The scope, rules that say `refuse`, and the limits always hold.
+
+| Where | How |
+| --- | --- |
+| The web page | The section *Protections* |
+| At the start | `up engagement.yaml --unprotected` |
+| `engagement.yaml` | `protections: off`, or for example `protections: { approvals: off }` |
+| The operator API | `POST /protections` with `{"approvals": false}` |
+
+In the terminal, during a run:
+
+```bash
+node dist/cli.js protections engagement.yaml off
+```
+
+```bash
+node dist/cli.js protections engagement.yaml on approvals
+```
+
+The agent sees in `status` what is off and cannot change it.
+
 Changes to the rules and exclusions on the page hold for this run. Nothing on the page can widen the scope, except that you can allow asset hosts when `unlistedAssets` is `ask`.
 
 With `unattended: pause` in `engagement.yaml`, the run pauses when a request needs approval and nobody is watching. The default, `continue`, leaves the request in the queue.
@@ -240,7 +271,7 @@ The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is t
 
 | Tool | Does |
 | --- | --- |
-| `crawl` | Opens links as a State, also routes behind `#` such as `/#/orders`. Clicks nothing, sends no form, and the State is read-only meanwhile. |
+| `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. |
 | `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
 
@@ -262,7 +293,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `001-alice.context.jsonl` | One line for each entry of the HAR file: State, who sent it, the tool that caused it, the hash of the scope, and the script position |
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
-| `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, keys (shortened), other hosts, and places that were not worked out |
+| `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, how writes are protected against forged requests, keys (shortened), other hosts, and places that were not worked out |
 | `log.jsonl` | Tool calls, requests, refusals, approvals, changes by the operator, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
 | `agent/` | Sockets and the agent's token, for the container |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
@@ -291,3 +322,5 @@ npm run typecheck && npm test
 `test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), `test/real.test.ts` public targets, limits, the cache and routes behind `#`, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
 
 Without a display, `test/window.test.ts` opens its windows hidden. To test it with real ones there, run it through `xvfb-run`.
+
+On GitHub, [`ci.yml`](.github/workflows/ci.yml) runs all tests for every pull request and for `main`, with the browser that belongs to the installed Playwright, a display and Docker.

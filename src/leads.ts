@@ -9,12 +9,15 @@ export interface Lead {
   id: string;
   /** request: method and path. page: a link to visit. path: only a string. fields: more members for a known request. */
   kind: "request" | "page" | "path" | "fields" | "operation";
+  /** What the server acts on. */
   method?: string;
+  /** Forms, and links that a script turns into one, can only send POST. They ask for the method in a field `_method`. */
+  sentAs?: "POST";
   /** Gaps are written {name}. */
   url: string;
   /** The beginning of the address is not known. */
   baseUnknown?: true;
-  /** A real address, for a page. */
+  /** A real address, for a page or a link that sends a request. */
   example?: string;
   query: string[];
   body: string[];

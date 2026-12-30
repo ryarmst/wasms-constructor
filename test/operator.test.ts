@@ -255,6 +255,21 @@ describe("on the page", () => {
     expect(await send("GET", "/api/products")).toMatchObject({ status: 200 });
   });
 
+  it("turns protections off and on", async () => {
+    const box = page.getByRole("checkbox", { name: "approvals:" });
+    await box.uncheck();
+    await page.getByText("Running without approvals").waitFor();
+    expect(c.policy.protections).toEqual({ approvals: false, signOut: true, readOnlyCrawl: true });
+    expect(await send("DELETE", "/api/free/1")).toMatchObject({ status: 200 });
+    await page.getByRole("button", { name: "Turn all off" }).click();
+    await page.getByText("Running without protections").waitFor();
+    await page.getByRole("button", { name: "Turn all on" }).click();
+    await page.getByText("Running", { exact: true }).waitFor();
+    expect(await box.isChecked()).toBe(true);
+    expect(c.policy.protections).toEqual({ approvals: true, signOut: true, readOnlyCrawl: true });
+    expect((await api("/protections", { scope: false })).status).toBe(409);
+  });
+
   it("changes a rule for this run", async () => {
     await page.getByLabel("What the rule reads does").selectOption("refuse");
     await until(() => c.policy.rules.at(-1)!.then === "refuse");
@@ -335,9 +350,17 @@ it("serves another program: a ready line, the run folder of its choice, approval
   expect(await approve.done).toBe(0);
   expect(await tool({ state: "A", method: "GET", url: "/piped/1" })).toContain("Status: 200");
   expect(readFileSync(file, "utf8")).toMatch(/^# ours[\s\S]*approved: GET \/piped\/\{id\}[\s\S]*name: nothing/);
+  const protections = (...args: string[]) => {
+    const r = run("protections", ready.folder, ...args, "--port", String(ready.port));
+    return r.done.then((code) => ({ code, out: r.out + r.err }));
+  };
+  expect((await protections("off", "approvals")).out).toMatch(/approvals +off[\s\S]*signOut +on/);
+  expect(await tool({ state: "A", method: "POST", url: "/piped/2" })).toContain("Status: 200");
+  expect((await protections("on")).out).not.toMatch(/ off /);
+  expect(await protections("off", "scope")).toMatchObject({ code: 1, out: expect.stringContaining("scope: use on or off") });
   const { operator } = JSON.parse(readFileSync(ready.tokens, "utf8")) as { operator: string };
   await fetch(`http://127.0.0.1:${ready.port}/run`, { method: "POST", headers: { authorization: `Bearer ${operator}` }, body: '{"action":"stop"}' });
   expect(await up.done).toBe(0);
   expect(up.out.trim().split("\n")).toHaveLength(1);
-  expect(up.err).toMatch(/Saved 1 exchanges of A/);
+  expect(up.err).toMatch(/Saved 2 exchanges of A/);
 }, 40_000);

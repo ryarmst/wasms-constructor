@@ -167,6 +167,7 @@ Built so far, all with the operator token:
 | `POST /approvals` | Decides one or more requests: `once`, `run`, `always`, `refuse` |
 | `POST /hosts` | Allows or refuses an asset host that pages asked for |
 | `POST /rules`, `POST /scope` | Replaces the rules, or narrows the scope, for this run. New rules come with the `rulesVersion` they were made from, so a change made meanwhile is not lost. |
+| `POST /protections` | Turns `approvals`, `signOut` or `readOnlyCrawl` on or off |
 | `POST /sign-in` | Signs a State in |
 | `POST /take-over`, `/hand-back` | Gives a State to a person in a window, and back to the agent |
 | `POST /window` | Brings that window to the front, or opens one for something the agent asked the person to do |
@@ -369,7 +370,8 @@ states:
 
 **How a request is classified**
 
-- By method for REST and pages: `DELETE` is destructive, and `POST`, `PUT` and `PATCH` are writes.
+- By method for REST and pages: `DELETE` is destructive, and `POST`, `PUT` and `PATCH` are writes. A method asked for by an override header or a `_method` field counts as well.
+- A write is also destructive when its path, its operation, or a parameter such as `action` names a deletion: `/topics/5/destroy`, `bulkDelete`, `action=delete`. A `GET` with such a path stays a read, since it often shows a page that asks first. The rule *reads that look like actions* above covers it.
 - By operation for GraphQL, using a parser: a query is a read even though it is a `POST`, and a mutation is a write. Every operation in a batch counts, and the strictest result applies. Queries sent in a `GET` are parsed the same way.
 - SOAP and JSON-RPC calls are writes unless a rule names the operation as a read.
 - Each WebSocket message the client sends is classified like a request body.
@@ -379,7 +381,9 @@ states:
 - `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects. It also matches a harmless member of the same name, such as `role` in the messages of a chat. Approving it once with `--always` allows that path from then on.
 - The model's `safety` value can make a request stricter and never more permissive, since the agent writes the model.
 
-**During a crawl** the State is read-only. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
+**Protections** are switches that belong to the operator: `approvals`, `signOut` and `readOnlyCrawl`. Most runs are against isolated test systems, where a delete costs nothing and a person who has to approve it costs time. Without `approvals`, an `ask` counts as `allow`, and the log keeps the rule. The scope, `refuse` rules and limits are no protections in this sense and cannot be switched. The agent cannot change them either.
+
+**During a crawl** the State is read-only, unless `readOnlyCrawl` is off. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
 
 Cloud metadata addresses are always refused, including their IPv6-mapped forms. Private addresses are refused unless they are listed as targets or under `localSignIn`, and those hosts are refused at any other address. Event streams and large downloads pass through without being buffered, and only their beginning is kept.
 
@@ -605,7 +609,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 
 ### Other sources of leads
 
-- **Responses:** links, ids that fit another path, and hosts.
+- **Responses:** links, forms, elements that send a request through Rails, Turbo, Unpoly or htmx attributes, ids that fit another path, and hosts.
 - **Documents:** `robots.txt`, the sitemap, OpenAPI, WSDL, and GraphQL introspection if the server answers it.
 - **Source code:** the agent reads it and records routes as leads. Comparing them with confirmed Interactions shows which code is exposed.
 - **A person,** through the web page or a "follow up" suggestion.
@@ -768,6 +772,19 @@ From the first trial on a real application (Juice Shop 20.5.0) and the decisions
 | Routes behind `#` are pages of their own in `crawl` and `leads` | `crawl` opened 2 pages, and leads had addresses that do not exist |
 
 After these changes, `crawl` opened 34 pages of Juice Shop as one user in two calls, and 31 of its 43 routes were confirmed. The run counted 156 requests. It loaded 88 files that did not count, and took 70 from the cache.
+
+From a trial on an application that answers with pages (Redmine 6.1.7):
+
+| Change | Reason |
+| --- | --- |
+| A write whose name says that it deletes is destructive | `POST /boards/1/topics/5/destroy` ran as an ordinary write |
+| Protections can be turned off, each or all | Most runs are against isolated test systems |
+| A form with a `_method` field gives a lead with that method | Changing and deleting at one address were one lead, listed as `POST` |
+| Links that send another method (`data-method`, `data-turbo-method`, `up-method`, `hx-post` and so on) give a lead for that request, and `crawl` leaves them alone | 50 requests were named by such links and by no form, so no lead had them. 24 requests of the crawl opened an address that nothing else links to. |
+| `send_request` adds the application's CSRF token, and `client.json` says how the application uses it | A write without it got 422 and lost the session |
+| `crawl` opens new kinds of page first, with a limit for each path | Sorted and filtered lists took two thirds of 1,509 requests |
+| The browser waits for its error page before it opens the next address | After an error without a body, the pages that followed were lost, about 65 in the trial |
+| Line ends of a multipart body are corrected | Uploads were refused as unreadable although the guide explained them |
 
 ### 2026-12-28
 
