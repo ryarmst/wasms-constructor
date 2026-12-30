@@ -194,6 +194,9 @@ describe("tokens against forged requests", () => {
     ["the value before the name", '<meta content="_t" name="csrf-param"/><meta content="a5" name="csrf-token"/>', "a5", "_t", "X-CSRF-Token"],
     ["no quotes", "<meta name=_csrf_header content=X-H><meta name=_csrf content=a6>", "a6", "_token", "X-H"],
     ["a hidden field with the value first", "<input type='hidden' value='a7' name='_token'>", "a7", "_token", "X-CSRF-Token"],
+    ["spaces around the equals signs", '<meta name = "csrf-token" content = "a8">', "a8", "_token", "X-CSRF-Token"],
+    ["capitals", '<META NAME="CSRF-Token" CONTENT="a9">', "a9", "_token", "X-CSRF-Token"],
+    ["single quotes over lines", "<input type='hidden'\n value = 'a10'\n name = '_token'/>", "a10", "_token", "X-CSRF-Token"],
     ["an escaped value", '<input name=_csrf type=hidden value="a&#43;b&amp;c">', "a+b&c", "_csrf", "X-CSRF-Token"],
   ])("reads the page of %s", (_, html, value, field, header) => {
     const token = pageToken(html)!;

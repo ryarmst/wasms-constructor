@@ -32,9 +32,12 @@ const attribute = (tag: string, name: string) => {
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Matches the token in a page, with its value as the group, whichever of the two attributes comes first. */
-const finds = (tag: string, name: string, attr: "content" | "value") => {
-  const [named, value] = [`name=["']?${name}(?=["'\\s/>])`, `${attr}=["']?([^"'\\s>]+)`];
-  return tag.search(/\sname\s*=/i) < tag.search(attr === "content" ? /\scontent\s*=/i : /\svalue\s*=/i) ? `${named}[^>]*?\\s${value}` : `${value}["']?[^>]*?\\s${named}`;
+const finds = (tag: string, attr: "content" | "value") => {
+  // As the page writes them, since the pattern tells capitals apart.
+  const [name, value] = [/\s(name)\s*=/i.exec(tag)!, (attr === "content" ? /\s(content)\s*=/i : /\s(value)\s*=/i).exec(tag)!];
+  const n = `${name[1]}\\s*=\\s*["']?${escape(attribute(tag, "name")!)}(?=["'\\s/>])`;
+  const v = `${value[1]}\\s*=\\s*["']?([^"'\\s>]+)`;
+  return name.index < value.index ? `${n}[^>]*?\\s${v}` : `${v}["']?[^>]*?\\s${n}`;
 };
 
 /** The token of a page: that of its `meta` element, which holds for all of it, or that of its first form with one. */
@@ -59,9 +62,9 @@ export function pageToken(html: string): PageToken | undefined {
   if (name && value) {
     // Rails names the field in csrf-param, and Spring in _csrf_parameter and _csrf_header.
     const field = meta.get("csrf-param") ?? meta.get("csrf_parameter") ?? input?.name ?? "_token";
-    return { value, field, header: meta.get("csrf_header") ?? HEADERS[field] ?? "X-CSRF-Token", regex: finds(tags.get(name)!, `_?${escape(name)}`, "content") };
+    return { value, field, header: meta.get("csrf_header") ?? HEADERS[field] ?? "X-CSRF-Token", regex: finds(tags.get(name)!, "content") };
   }
-  return input && { value: input.value, field: input.name, header: HEADERS[input.name] ?? "X-CSRF-Token", regex: finds(input.tag, escape(input.name), "value") };
+  return input && { value: input.value, field: input.name, header: HEADERS[input.name] ?? "X-CSRF-Token", regex: finds(input.tag, "value") };
 }
 
 /** The header in which a client repeats a cookie, when its name says that it is there for that. */
