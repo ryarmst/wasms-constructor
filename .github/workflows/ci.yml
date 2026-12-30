@@ -38,3 +38,7 @@ jobs:
       # A display for the tests with a window. Few workers, since each has a browser and some tests are timed.
       - name: Tests
         run: xvfb-run --auto-servernum npm test -- --maxWorkers=2
+      # Hidden windows use Playwright's headless shell. Chrome itself, as in a window for a person, treats errors and downloads otherwise.
+      - name: Page tests with the whole browser
+        if: ${{ !cancelled() }}
+        run: WASMS_CONSTRUCTOR_CHROMIUM="$(node -p 'require("playwright").chromium.executablePath()')" npx vitest run test/pages.test.ts

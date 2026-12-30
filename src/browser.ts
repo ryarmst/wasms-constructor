@@ -48,9 +48,9 @@ interface StackTrace {
 }
 
 /**
- * Opens an address. For an error without a body the browser shows a page of its own, a moment after the navigation has
- * failed. A navigation that starts before that is lost, and so is each one after it. So this waits for that page, up to
- * `patience` ms, and opens an address again when the page of an earlier error came in between.
+ * Opens an address. For an error without a body Chrome shows a page of its own, a moment after the navigation has failed.
+ * Playwright's headless shell does not. A navigation that starts before that is lost, and so is each one after it. So this
+ * waits for that page, up to `patience` ms, and opens an address again when the page of an earlier error came in between.
  */
 export async function goTo(page: Page, url: string, options: Parameters<Page["goto"]>[1] = {}, patience = 3000) {
   for (let left = 3; ; left--) {

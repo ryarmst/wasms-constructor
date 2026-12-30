@@ -101,13 +101,17 @@ describe("a crawl", () => {
 
   it("goes on with the next page after a download and after errors without a body", async () => {
     const { pages, notOpened } = await c.crawl("Max", 200);
-    expect(notOpened.map((n) => n.url.slice(origin.length)).sort()).toEqual(["/export", "/gone", "/gone/2", "/gone/3", "/logout"]);
+    // Chrome shows a page of its own for an empty error, and Playwright's headless shell the empty one. Either way nothing else is lost.
+    const gone = ["/gone", "/gone/2", "/gone/3"];
+    const opened = pages.filter((p) => p.status === 404).map((p) => p.url.slice(origin.length));
+    expect([[], gone]).toContainEqual(opened.sort());
+    expect(notOpened.map((n) => n.url.slice(origin.length)).sort()).toEqual(["/export", ...(opened.length ? [] : gone), "/logout"]);
     expect(pages.map((p) => p.url)).toContain(`${origin}/after`);
   });
 
   it("opens a page also when the browser is late with its own page for the error before", async () => {
     const page = await c.personsPage("Anonymous");
-    for (const path of ["/gone", "/gone/2"]) await expect(goTo(page, origin + path, {}, 0)).rejects.toThrow(/net::ERR_|interrupted/);
+    for (const path of ["/gone", "/gone/2"]) expect(await goTo(page, origin + path, {}, 0).then((r) => r?.status(), (err: Error) => err.message)).toSatisfy((r) => r === 404 || /net::ERR_|interrupted/.test(String(r)));
     expect((await goTo(page, `${origin}/after`, {}, 0))?.status()).toBe(200);
     expect(page.url()).toBe(`${origin}/after`);
   });
