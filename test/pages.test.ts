@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { goTo } from "../src/browser.js";
 import type { Constructor } from "../src/constructor.js";
 import { addToken, cookieHeader, crlf, hasToken, pageToken } from "../src/csrf.js";
 import { config, started, type TestServer } from "./app.js";
@@ -61,9 +62,9 @@ beforeAll(async () => {
       if (path === "/login") return page(`<form method="post" action="/login"><input type="hidden" name="authenticity_token" value="${session.token}"><label>User <input name="username"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>`);
       if (path === "/me") return session.user ? page(session.user) : answer(302, "", { location: "/login" });
       if (path === "/export") return answer(200, "a,b", { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=x.csv" });
-      if (path === "/") return page(`<a href="/export">Export</a><a href="/gone">Gone</a><a href="/after">After</a><a href="/logout">Leave</a><a href="/list">List</a>${["orders", "users", "reports", "files"].map((a) => `<a href="/index.php?action=${a}">${a}</a>`).join("")}<a href="/last">Last</a>`);
+      if (path === "/") return page(`<a href="/export">Export</a><a href="/gone">Gone</a><a href="/gone/2">Gone</a><a href="/gone/3">Gone</a><a href="/after">After</a><a href="/logout">Leave</a><a href="/list">List</a>${["orders", "users", "reports", "files"].map((a) => `<a href="/index.php?action=${a}">${a}</a>`).join("")}<a href="/last">Last</a>`);
       if (path === "/slow") return void (release = () => page("slow"));
-      if (path === "/gone") return void response.writeHead(404, cookie).end();
+      if (path.startsWith("/gone")) return void response.writeHead(404, cookie).end();
       if (path === "/list") return page(list.map((q) => `<a href="/list?${q}">x</a>`).join(""));
       if (path === "/last") return page(`<form method="post" action="/posts/7"><input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="x"><input name="title"></form><form method="post" action="/posts/7"><input type="hidden" name="_method" value="delete"><button>x</button></form><form method="post" action="/posts"><input name="title"></form><a data-method="delete" data-confirm="Sure?" href="/links/7">Delete</a><a data-method="put" data-remote="true" href="/links/7?done=1">Done</a><a data-method="get" data-remote="true" href="/links/new">New</a><a data-turbo-method="patch" href="/links/7/move">Move</a><button hx-post="/links/7/like">Like</button><select name="by" data-remote="true" data-method="post" data-url="/links/sort"></select>`);
       return page("page");
@@ -98,10 +99,17 @@ describe("a crawl", () => {
     expect(paths.indexOf("/last")).toBeLessThan(paths.indexOf(sorted[1]!));
   });
 
-  it("goes on with the next page after a download and after an error without a body", async () => {
+  it("goes on with the next page after a download and after errors without a body", async () => {
     const { pages, notOpened } = await c.crawl("Max", 200);
-    expect(notOpened.map((n) => n.url.slice(origin.length)).sort()).toEqual(["/export", "/gone", "/logout"]);
+    expect(notOpened.map((n) => n.url.slice(origin.length)).sort()).toEqual(["/export", "/gone", "/gone/2", "/gone/3", "/logout"]);
     expect(pages.map((p) => p.url)).toContain(`${origin}/after`);
+  });
+
+  it("opens a page also when the browser is late with its own page for the error before", async () => {
+    const page = await c.personsPage("Anonymous");
+    for (const path of ["/gone", "/gone/2"]) await expect(goTo(page, origin + path, {}, 0)).rejects.toThrow(/net::ERR_|interrupted/);
+    expect((await goTo(page, `${origin}/after`, {}, 0))?.status()).toBe(200);
+    expect(page.url()).toBe(`${origin}/after`);
   });
 });
 
