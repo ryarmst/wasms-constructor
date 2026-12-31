@@ -48,6 +48,7 @@ export class WebSocketRelay {
     const prefix = `/${this.token}`;
     if (!request.url?.startsWith(prefix)) return void socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     const id = randomUUID();
+    const started = Date.now();
     const url = new URL(`${this.secure ? "wss" : "ws"}://${request.headers.host}${request.url.slice(prefix.length)}`);
     const refuse = (rule: string, target: boolean) => {
       policy.refuse({ id, state: state.name, method: "GET", url: url.href, rule }, target ? "target" : "other");
@@ -90,12 +91,17 @@ export class WebSocketRelay {
       recorder.log("websocket-failed", { id, state: state.name, url: url.href, error: (err as Error).message });
       return void socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     }
+    const list = (all: Record<string, unknown>) => Object.entries(all).flatMap(([name, value]) => (value === undefined ? [] : [value].flat().map((v) => ({ name, value: String(v) }))));
+    const answered = { upgrade: "websocket", connection: "Upgrade", ...(upstream.protocol ? { "sec-websocket-protocol": upstream.protocol } : {}) };
+    recorder.socketOpened({ id, state: state.name, by: state.window ? "person" : "page", how: state.how, started, method: "GET", url: url.href, requestHeaders: list({ ...headers, upgrade: "websocket", connection: "Upgrade", "sec-websocket-protocol": request.headers["sec-websocket-protocol"] }), response: { status: 101, statusText: "Switching Protocols", headers: list(answered), ended: Date.now() } });
     recorder.log("websocket", { id, state: state.name, url: url.href, rule: decision.rule, protocol: upstream.protocol, how: state.how });
 
     (request as IncomingMessage & { chosen?: string }).chosen = upstream.protocol;
     this.clients.handleUpgrade(request, socket, head, (client) => {
-      const record = (from: "client" | "server", data: Buffer, isBinary: boolean, rule?: string) =>
+      const record = (from: "client" | "server", data: Buffer, isBinary: boolean, rule?: string) => {
+        recorder.socketMessage(id, from, data, isBinary);
         recorder.log("websocket-message", { id, state: state.name, from, size: data.length, ...(isBinary ? { base64: data.subarray(0, LOGGED).toString("base64") } : { text: data.toString("utf8").slice(0, LOGGED) }), ...(rule ? { rule } : {}) });
+      };
       const down = (data: Buffer, isBinary: boolean) => {
         record("server", data, isBinary);
         if (client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary });
@@ -119,10 +125,16 @@ export class WebSocketRelay {
         });
       });
       client.on("close", (code, reason) => void turn.then(() => upstream.close(sendable(code), reason)));
-      upstream.on("close", (code, reason) => client.close(sendable(code), reason));
+      upstream.on("close", (code, reason) => {
+        recorder.socketClosed(id);
+        client.close(sendable(code), reason);
+      });
       client.on("error", () => upstream.terminate());
       upstream.on("error", () => client.terminate());
-      if (upstream.readyState !== WebSocket.OPEN) client.close();
+      if (upstream.readyState !== WebSocket.OPEN) {
+        recorder.socketClosed(id);
+        client.close();
+      }
     });
   }
 

@@ -53,7 +53,10 @@ const hit = (path: string) => app.hits.filter((h) => h.url.split("?")[0] === pat
 beforeAll(async () => {
   app = await testServer(PAGES);
   PAGES["/robots.txt"] = [200, "text/plain", "User-agent: *\nDisallow: /internal/\n"];
-  c = await started(config(app));
+  // A rule by address, as many engagements have. It says nothing of /auth/sign-off, which the crawl then leaves out itself.
+  const own = config(app);
+  own.rules.find((r) => r.match.signOut)!.match = { path: "/logout|/signout" };
+  c = await started(own);
   http = await listen(c, 0);
   agent = new Client({ name: "test", version: "1" });
   await agent.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.port}/mcp`), { requestInit: { headers: { authorization: `Bearer ${c.tokens.agent}` } } }));

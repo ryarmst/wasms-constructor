@@ -19,7 +19,25 @@ export interface Exchange {
   /** The hash of the scope it was sent under. */
   scope?: string;
   response?: { status: number; statusText: string; headers: Headers; body?: Buffer; omitted?: string; ended: number };
+  /** What a WebSocket carried since the last save, when this is the request that opened it. */
+  messages?: SocketMessage[];
+  /** How many more there were than are kept. */
+  notKept?: number;
 }
+
+export interface SocketMessage {
+  from: "client" | "server";
+  at: number;
+  binary: boolean;
+  data: Buffer;
+  /** The whole size, when `data` is only the beginning. */
+  size?: number;
+}
+
+/** How much of one message is kept, and how many messages and bytes of one connection between two saves. */
+const MESSAGE_KEPT = 64 * 1024;
+const MESSAGES_KEPT = 2000;
+const SOCKET_KEPT = 4 * 1024 * 1024;
 
 /** A request as the browser's debugging protocol reported it. */
 export interface Initiator {
@@ -38,6 +56,8 @@ export const isScript = (mime: string) => /^(text|application)\/(x-)?(java|ecma)
 export class Recorder {
   private readonly pending = new Map<string, Exchange>();
   private finished: Exchange[] = [];
+  /** Open connections, and closed ones with messages that are not saved. */
+  private readonly sockets = new Map<string, { exchange: Exchange; messages: SocketMessage[]; bytes: number; notKept: number; saved: boolean; open: boolean }>();
   private readonly initiators = new Map<string, Initiator[]>();
   private saves: number;
   /** One line for each finished exchange, for telling the agent what its action caused. */
@@ -85,6 +105,43 @@ export class Recorder {
     this.pending.delete(id);
   }
 
+  /** A WebSocket that the server accepted. Its messages follow, and it may stay open over several saves. */
+  socketOpened(exchange: Exchange) {
+    const kept = { ...exchange, scope: this.scope };
+    this.sockets.set(exchange.id, { exchange: kept, messages: [], bytes: 0, notKept: 0, saved: false, open: true });
+    this.onExchange(kept);
+  }
+
+  socketMessage(id: string, from: SocketMessage["from"], data: Buffer, binary: boolean) {
+    const socket = this.sockets.get(id);
+    if (!socket) return;
+    if (socket.messages.length >= MESSAGES_KEPT || socket.bytes + Math.min(data.length, MESSAGE_KEPT) > SOCKET_KEPT) return void socket.notKept++;
+    socket.bytes += Math.min(data.length, MESSAGE_KEPT);
+    // A copy, since what is received can be a part of a larger buffer.
+    socket.messages.push({ from, at: Date.now(), binary, data: Buffer.from(data.subarray(0, MESSAGE_KEPT)), ...(data.length > MESSAGE_KEPT ? { size: data.length } : {}) });
+  }
+
+  socketClosed(id: string) {
+    const socket = this.sockets.get(id);
+    if (!socket) return;
+    socket.open = false;
+    if (socket.saved && !socket.messages.length) this.sockets.delete(id);
+  }
+
+  private unsavedSockets(state?: string) {
+    return [...this.sockets.values()].filter((s) => (!s.saved || s.messages.length > 0) && (!state || s.exchange.state === state));
+  }
+
+  /** The connections with what they carried since the last save. Those that are open go on. */
+  private takeSockets(state?: string): Exchange[] {
+    return this.unsavedSockets(state).map((s) => {
+      const taken = { ...s.exchange, messages: s.messages, ...(s.notKept ? { notKept: s.notKept } : {}) };
+      Object.assign(s, { messages: [], bytes: 0, notKept: 0, saved: true });
+      if (!s.open) this.sockets.delete(s.exchange.id);
+      return taken;
+    });
+  }
+
   initiator(state: string, initiator: Initiator) {
     const list = this.initiators.get(state) ?? [];
     list.push(initiator);
@@ -129,13 +186,14 @@ export class Recorder {
 
   unsaved(state?: string): { finished: number; open: number } {
     const of = (e: Exchange) => !state || e.state === state;
-    return { finished: this.finished.filter(of).length, open: [...this.pending.values()].filter(of).length };
+    return { finished: this.finished.filter(of).length + this.unsavedSockets(state).length, open: [...this.pending.values()].filter(of).length };
   }
 
   /** Writes what has finished since the last save: one HAR file and one context file per State. */
   save(state?: string): Array<{ state: string; har: string; context: string; entries: number; summary: string[] }> {
-    const taken = this.finished.filter((e) => !state || e.state === state).sort((a, b) => a.started - b.started);
-    this.finished = this.finished.filter((e) => !taken.includes(e));
+    const requests = this.finished.filter((e) => !state || e.state === state);
+    this.finished = this.finished.filter((e) => !requests.includes(e));
+    const taken = [...requests, ...this.takeSockets(state)].sort((a, b) => a.started - b.started);
     if (!taken.length) return [];
     const number = String(++this.saves).padStart(3, "0");
     return [...Map.groupBy(taken, (e) => e.state)].map(([name, exchanges]) => {
@@ -170,6 +228,7 @@ export function readHar(text: string): Exchange[] {
   const entries: any[] = JSON.parse(text)?.log?.entries;
   if (!Array.isArray(entries)) throw new Error("this is not a HAR file");
   return entries.flatMap((e, i) => {
+    // The analysis reads requests and answers. What a WebSocket carried is for the import into a model.
     if (!/^https?:/.test(e?.request?.url)) return [];
     const { postData } = e.request;
     const content = e.response?.content ?? {};
@@ -186,6 +245,14 @@ export function readHar(text: string): Exchange[] {
 }
 
 export const typeOf = (e: Exchange) => headerValue(e.response?.headers ?? [], "content-type");
+
+const harMessage = (m: SocketMessage) => ({
+  type: m.from === "client" ? "send" : "receive",
+  time: m.at / 1000,
+  opcode: m.binary ? 2 : 1,
+  data: m.data.toString(m.binary ? "base64" : "utf8"),
+  ...(m.size ? { size: m.size } : {}),
+});
 
 function harEntry(e: Exchange) {
   const response = e.response!;
@@ -221,5 +288,7 @@ function harEntry(e: Exchange) {
     },
     cache: {},
     timings: { send: 0, wait: time, receive: 0 },
+    // HAR has no place for these. The names are those that Chrome's developer tools use in their export.
+    ...(e.messages ? { _resourceType: "websocket", _webSocketMessages: e.messages.map(harMessage), ...(e.notKept ? { comment: `${e.notKept} more messages were not kept` } : {}) } : {}),
   };
 }

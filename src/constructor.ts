@@ -7,7 +7,7 @@ import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
-import { classify, effectiveMethod } from "./classify.js";
+import { classify, effectiveMethod, SIGN_OUT } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
 import { addToken, crlf, hasToken, pageToken } from "./csrf.js";
@@ -89,8 +89,6 @@ type Ask = (kind: PersonRequest["kind"], host: string, question: string, validFo
 
 /** Headers of a direct request that belong to the constructor, the connection or the session. */
 const NOT_YOURS = /^(host|content-length|connection|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|x-wasms-constructor-.*)$/i;
-/** An address that ends a session when it is opened, such as /logout, /auth/sign-off or /userLogOut. Not /catalog-out. */
-const SIGN_OUT = /((?<![A-Za-z])([Ll]og|[Ss]ign|LOG|SIGN)|(?<=[a-z])(Log|Sign))[-_]?([Oo]ut|[Oo]ff|OUT|OFF)(?![a-z])/;
 const READY = 10 * 60_000;
 /** How long a person has for a sign-in in the window. */
 const SIGN_IN = 20 * 60_000;

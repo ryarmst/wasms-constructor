@@ -323,7 +323,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 
 | File | Holds |
 | --- | --- |
-| `001-alice.har` | Traffic of one State since the last save, target hosts only. Import it with `wasms import har`. |
+| `001-alice.har` | Traffic of one State since the last save, target hosts only, with the messages of WebSockets. Import the files of all States together with `wasms import har`. |
 | `001-alice.context.jsonl` | One line for each entry of the HAR file: State, who sent it, the tool that caused it, the hash of the scope, and the script position |
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |

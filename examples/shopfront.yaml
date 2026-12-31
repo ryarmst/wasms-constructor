@@ -17,7 +17,7 @@ scope:
 rules:
   - { name: no identity changes, match: { writes: true, bodyField: [role, isAdmin, permissions, password] }, then: ask }
   - { name: cannot be read, match: { kind: opaque }, then: ask }
-  - { name: keep sessions alive, match: { path: "/logout|/signout" }, then: ask }
+  - { name: keep sessions alive, match: { signOut: true }, then: ask }
   - { name: reads that look like actions, match: { kind: read, path: "/(delete|remove|revoke|disable|reset|approve)(/|$)" }, then: ask }
   - { name: destructive, match: { kind: destructive }, then: ask }
   - { name: other writes, match: { writes: true }, then: allow }

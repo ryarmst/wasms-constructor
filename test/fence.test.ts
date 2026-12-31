@@ -1,5 +1,6 @@
 // The exit test of phase C1: every way a page can send something, and what must not get out.
 import { createSocket } from "node:dgram";
+import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page } from "playwright";
@@ -123,6 +124,7 @@ describe("beyond single requests", () => {
   });
 
   it("refuses one WebSocket message and passes the next", async () => {
+    c.recorder.save(S); // what the tests before this one sent
     const { result } = await inPage((p) =>
       p.evaluate(
         (url) =>
@@ -145,6 +147,20 @@ describe("beyond single requests", () => {
     // The application sees the page's own address, not the relay's.
     const hit = app.hits.find((h) => h.method === "WS")!;
     expect([hit.url, hit.headers.host, hit.headers.origin]).toEqual(["/socket?room=1", new URL(app.origin).host, app.origin]);
+
+    // The HAR file has what was passed on, as Chrome's developer tools write it. What was refused never left.
+    const socketsIn = (saved: ReturnType<typeof c.recorder.save>) => saved.flatMap((x) => (JSON.parse(readFileSync(x.har, "utf8")) as { log: { entries: Array<{ request: { method: string; url: string }; response: { status: number }; _webSocketMessages?: Array<{ type: string; opcode: number; data: string }> }> } }).log.entries).filter((e) => e._webSocketMessages);
+    const [entry, ...others] = socketsIn(c.recorder.save(S));
+    expect(others).toEqual([]);
+    expect([entry!.request.method, entry!.request.url, entry!.response.status]).toEqual(["GET", `${app.origin.replace("http", "ws")}/socket?room=1`, 101]);
+    expect(entry!._webSocketMessages!.map((m) => [m.type, m.opcode, m.data])).toEqual([["receive", 1, "welcome"], ["send", 1, '{"action":"subscribe"}'], ["receive", 1, 'echo {"action":"subscribe"}']]);
+    c.leads.add({ kind: "request", url: `${app.origin.replace("http", "ws")}/socket`, from: [{ how: "script", where: "app.js:1" }] });
+    c.leads.add({ kind: "path", url: `${app.origin}/socket`, from: [{ how: "response", where: "POST /ticket" }] });
+    await inPage((p) => p.evaluate((u) => new Promise((done) => (new WebSocket(u).onmessage = done)), `${app.origin.replace("http", "ws")}/socket`));
+    expect(c.leads.all.filter((l) => l.url.endsWith("/socket")).map((l) => l.status)).toEqual(["confirmed", "confirmed"]);
+    c.recorder.save(S);
+    // Each message is saved once.
+    expect(socketsIn(c.recorder.save(S))).toEqual([]);
   });
 
   it("refuses a body that is too large to read", async () => {
