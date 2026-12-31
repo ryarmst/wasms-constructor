@@ -83,6 +83,8 @@ export function snapshot(c: Constructor) {
     loans: c.loans.open,
     used: policy.used,
     limits: config.limits,
+    /** Hosts that said they get too much. */
+    leftAlone: policy.backOff.list(),
     requests: c.people.open.map(({ picture, ...r }) => ({ ...r, hasPicture: picture !== undefined, blocked: blocked(c, r) })),
     approvals: [...approvals.open, ...approvals.all.filter((a) => a.status !== "open").sort((a, b) => b.last - a.last).slice(0, 50)].map(shown),
     hosts: [...policy.wantedAssets].filter(([host, w]) => !w.refused && !policy.addedAssets.has(host)).map(([host, w]) => ({ host, ...w })),

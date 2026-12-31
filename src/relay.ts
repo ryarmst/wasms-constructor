@@ -59,7 +59,7 @@ export class WebSocketRelay {
     const decision = await policy.permit({ state: state.name, method: "GET", url, headers: request.headers, body: Buffer.alloc(0), classified: facts, how: state.how }, !state.readOnly, state.window);
     if (!decision.allowed) return refuse(decision.rule, true);
     const credential = state.config.signIn === "static" ? await state.staticHeader().catch((err: Error) => err) : undefined;
-    const limit = credential instanceof Error ? credential.message : await policy.spend(facts, () => state.held(facts));
+    const limit = credential instanceof Error ? credential.message : await policy.spend(facts, () => state.held(facts), url);
     if (limit) {
       decision.undo();
       return refuse(limit, true);
@@ -77,7 +77,15 @@ export class WebSocketRelay {
     const hold = (data: Buffer, isBinary: boolean) => void early.push([data, isBinary]);
     upstream.on("message", hold);
     try {
-      await new Promise<void>((done, fail) => upstream.once("open", done).once("error", fail));
+      await new Promise<void>((done, fail) => {
+        upstream.once("open", done).once("error", fail);
+        upstream.once("unexpected-response", (asked, answer) => {
+          policy.answered(url, answer.statusCode ?? 0, answer.headers["retry-after"]);
+          upstream.on("error", () => {});
+          asked.destroy();
+          fail(new Error(`Unexpected server response: ${answer.statusCode}`));
+        });
+      });
     } catch (err) {
       recorder.log("websocket-failed", { id, state: state.name, url: url.href, error: (err as Error).message });
       return void socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -103,7 +111,7 @@ export class WebSocketRelay {
         turn = turn.then(async () => {
           const message = classifyMessage(data, isBinary, isEngineIo(url));
           const d = state.readOnly && !message.kinds.has("read") ? { allowed: false as const, rule: READ_ONLY } : policy.paused || state.lent ? { allowed: false as const, rule: policy.paused ? PAUSED : LENT } : await policy.permit({ state: state.name, method: "MESSAGE", url, headers: {}, body: data, classified: message, how: state.how }, !state.readOnly, state.window);
-          const why = d.allowed ? await policy.spend(message, () => state.held(message)) : d.rule;
+          const why = d.allowed ? await policy.spend(message, () => state.held(message), url) : d.rule;
           if (why && d.allowed) d.undo();
           if (why) return policy.refuse({ id: randomUUID(), state: state.name, method: "MESSAGE", url: url.href, rule: why }, "target");
           record("client", data, isBinary, d.rule);

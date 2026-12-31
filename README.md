@@ -244,12 +244,29 @@ scope:
 identify:
   headers: { X-Bug-Bounty: my-handle }
   userAgent: bounty/my-handle # comes after the browser's own
-limits: { perSecond: 5, filesPerSecond: 10, perMinute: 120, total: 2000, writes: 20 }
+limits: { all: { perSecond: 5 }, perMinute: 120, total: 2000, writes: 20 }
 ```
 
 `identify` is added to every request to a target, also to WebSockets and sign-ins, and a page cannot change it. Asset and sign-in hosts do not get it. A scan that borrows a session gets it with the session.
 
 The rules are the same for public targets as for local ones. The example lets writes through without asking, so change *other writes* to `ask` before you use it on an application that other people use, and run the agent in the [container](#keep-the-agent-inside).
+
+## Go through a proxy
+
+With `upstreamProxy`, every connection to a target, an asset host or a sign-in host goes through an HTTP or SOCKS5 proxy, such as an SSH tunnel. If the proxy fails, the request fails. Nothing goes out directly instead, and `up` stops if the proxy is not there.
+
+```yaml
+upstreamProxy: { url: "socks5://127.0.0.1:1080" }
+```
+
+| `url` | `checksAddresses` | Who looks names up | Who checks where a name leads |
+| --- | --- | --- | --- |
+| `socks5://` or `http://` | not set | This machine | The constructor. The proxy gets the address it checked. |
+| `socks5h://` or `http://` | `true` | The proxy | The proxy |
+
+If the names of the application must not show up in the DNS of this network, the proxy has to look them up. The constructor then cannot see where a name leads, so a name could lead into the network behind the proxy. Set `checksAddresses: true` only if the proxy refuses private addresses itself. `socks5h://` without it is an error. A plain `ssh -D` tunnel does not check anything. Addresses that are written out in the scope are always checked.
+
+`127.0.0.1` means the machine of the proxy then. A user name and password for the proxy are not supported. The [container](#keep-the-agent-inside) reaches the model provider directly, and a scan that borrows a session sends its requests by itself.
 
 ## Limits and the cache
 
@@ -260,8 +277,25 @@ The rules are the same for public targets as for local ones. The example lets wr
 | `filesPerSecond` | none | Files of a page, see below |
 | `total`, `writes` | 5000, 300 | The whole run |
 | `codes` | 5 | Codes sent to a person, for each State |
+| `all` | none | Everything that is sent, files included |
+| `hosts` | none | The same for one host. `"*"` stands for each host without a line of its own. |
+| `backOff` | true | Leaves a host alone that says it gets too much, see below |
 
-Scripts, styles, fonts and images that a page loads do not count, and neither do the scripts and source maps that `analyze` fetches. `status` shows how many there were. Nothing slows them down unless you set `filesPerSecond`. Files over it wait, and none is refused. Set it when a program limits every request.
+Scripts, styles, fonts and images that a page loads do not count, and neither do the scripts and source maps that `analyze` fetches. `status` shows how many there were. Nothing slows them down unless you set `filesPerSecond`. Files over it wait, and none is refused.
+
+When a program limits every request, or an application can take only a few, use `all` or `hosts`. Both count files and other requests together, over all States, and hold in any second and any minute, besides the limits above:
+
+```yaml
+limits:
+  all: { perSecond: 5 } # what the program allows
+  hosts:
+    "*": { perMinute: 120 }
+    api.example.com: { perSecond: 1, perMinute: 30 }
+```
+
+Files leave a quarter of each minute to other requests, and a request goes before the files that wait for the same second. Files still wait as long as they take, so pages load slowly: with 30 requests a minute, a page with 50 files needs about two minutes. The files of a page that was left are forgotten. A sign-in host counts only if `hosts` names it. Write a host without its port. One that is not in the scope is an error, unless `unlistedAssets` lets pages ask for others.
+
+A host that answers `429` gets nothing for as long as its `Retry-After` says, at most an hour. Without that header it is 10 seconds, and twice as long each time, up to 5 minutes. A `503` can be about one request, so without the header it takes three in a row. Requests that would wait longer than 20 seconds are refused, and files wait. `status` and the page show it, and the log has it as `back-off`. `backOff: false` turns it off, for example to test a rate limit.
 
 The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
 
@@ -319,7 +353,7 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 npm run typecheck && npm test
 ```
 
-`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), `test/real.test.ts` public targets, limits, the cache and routes behind `#`, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
+`test/scope.test.ts` covers the scope, `test/secrets.test.ts` the secrets, `test/approvals.test.ts` what an approval covers, `test/operator.test.ts` the operator interface and its page, `test/loans.test.ts` the lending of sessions, `test/window.test.ts` the window for a person, `test/container.test.ts` the container (its last part needs Docker), `test/real.test.ts` public targets, the cache and routes behind `#`, `test/limits.test.ts` the limits, `test/upstream.test.ts` the proxy, and `test/cover.test.ts` covers C2. `test/fence.test.ts` is the exit test of C1: each way a page can send a request, and what must not get out.
 
 Without a display, `test/window.test.ts` opens its windows hidden. To test it with real ones there, run it through `xvfb-run`.
 

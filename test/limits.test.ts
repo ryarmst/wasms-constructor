@@ -1,0 +1,216 @@
+// Limits for everything that a host gets, and leaving a host alone that says it gets too much.
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BackOff, retryAfter } from "../src/budget.js";
+import { classify } from "../src/classify.js";
+import { parseConfig } from "../src/config.js";
+import { Policy } from "../src/policy.js";
+import { Recorder } from "../src/recorder.js";
+import { config, RULES, started, testServer, until } from "./app.js";
+
+const HOST = "http://shop.test";
+const configOf = (limits: string, scope = "") => parseConfig(`name: test\nscope: { targets: [{ origin: "${HOST}" }, { origin: "http://api.test" }]${scope} }\n${RULES}\nstates: [{ name: A }]\nlimits: ${limits}`);
+const most = (times: number[], ms: number) => Math.max(0, ...times.map((t, i) => times.slice(i).filter((x) => x < t + ms).length));
+
+describe("a limit for everything", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  const run = (limits: string) => {
+    const policy = new Policy(configOf(limits), new Recorder(mkdtempSync(join(tmpdir(), "limits-"))));
+    const sent: Array<{ at: number; kind: string; host: string }> = [];
+    const refused: string[] = [];
+    const go = (kind: "request" | "file" | "sign-in", origin = HOST) => {
+      const url = new URL(origin);
+      return policy.spend(classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) }), () => undefined, url, kind).then((why) => void (why ? refused.push(why) : sent.push({ at: Date.now(), kind, host: url.hostname })));
+    };
+    const times = (kind?: string) => sent.filter((s) => !kind || s.kind === kind).map((s) => s.at);
+    return { policy, sent, refused, go, times };
+  };
+
+  it("loads a page with 50 files at 30 requests a minute, and lets other requests through", async () => {
+    const { go, times, refused, policy } = run("{ hosts: { '*': { perSecond: 1, perMinute: 30 } } }");
+    const files = Promise.all(Array.from({ length: 50 }, () => go("file")));
+    // Something else every 10 seconds, for as long as the files take.
+    for (let i = 0; i < 24; i++) {
+      void go("request");
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await files;
+    expect(refused).toEqual([]);
+    expect([times("file").length, times("request").length]).toEqual([50, 24]);
+    expect([most(times(), 60_000) <= 30, most(times(), 1000)]).toEqual([true, 1]);
+    // Not slower than it has to be: three minutes have room for 90.
+    expect(times("file").at(-1)! - times()[0]!).toBeLessThan(180_000);
+    expect(policy.used).toMatchObject({ files: 50, total: 24 });
+  });
+
+  it("lets a request go before the files that wait for the same second", async () => {
+    const { go, sent } = run("{ all: { perSecond: 1 } }");
+    for (let i = 0; i < 10; i++) void go("file");
+    await vi.advanceTimersByTimeAsync(1500);
+    void go("request");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(sent.slice(0, 4).map((s) => s.kind)).toEqual(["file", "file", "request", "file"]);
+  });
+
+  it("holds for each host by itself, and `all` for them together", async () => {
+    const { go, sent, refused } = run("{ all: { perMinute: 10 }, hosts: { api.test: { perMinute: 2 }, '*': { perMinute: 6 } } }");
+    for (let i = 0; i < 8; i++) for (const h of [HOST, "http://api.test", "http://cdn.test"]) void go("request", h);
+    await vi.advanceTimersByTimeAsync(100);
+    const count = (host: string) => sent.filter((s) => s.host === host).length;
+    expect([sent.length, count("api.test"), count("shop.test") <= 6]).toEqual([10, 2, true]);
+    expect(refused).toContain("limit of 2 requests a minute to api.test reached; try again in 60 seconds");
+    expect(refused).toContain("limit of 10 requests a minute in all reached; try again in 60 seconds");
+  });
+
+  it("slows a sign-in host only if its limit names it, and never refuses there", async () => {
+    const free = run("{ hosts: { '*': { perMinute: 1 } } }");
+    for (let i = 0; i < 5; i++) void free.go("sign-in", "http://idp.test");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(free.sent).toHaveLength(5);
+    const named = new Policy(configOf("{ hosts: { idp.test: { perMinute: 1 } } }", ", signIn: [idp.test]"), new Recorder(mkdtempSync(join(tmpdir(), "limits-"))));
+    const url = new URL("http://idp.test");
+    const facts = classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) });
+    let done = 0;
+    for (let i = 0; i < 2; i++) void named.spend(facts, () => undefined, url, "sign-in").then((why) => void (why === undefined && done++));
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(done).toBe(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect([done, named.used.total]).toEqual([2, 0]);
+  });
+
+  it("notices a pause while a file waits", async () => {
+    const { go, policy, refused } = run("{ all: { perMinute: 1 } }");
+    void go("file");
+    void go("file");
+    await vi.advanceTimersByTimeAsync(5000);
+    policy.paused = true;
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(refused).toEqual(["the run is paused"]);
+  });
+
+  it("leaves a host alone after a 429, and no other", async () => {
+    const { go, policy, sent, refused } = run("{}");
+    policy.answered(new URL(HOST), 429, "15");
+    void go("request");
+    void go("request", "http://api.test");
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(sent.map((s) => s.host)).toEqual(["api.test"]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sent.map((s) => s.host)).toEqual(["api.test", "shop.test"]);
+    policy.answered(new URL(HOST), 429, "120");
+    await go("request");
+    expect(refused).toEqual(["limit of the application: shop.test answered 429 and is left alone; try again in 120 seconds"]);
+    const off = run("{ backOff: false }");
+    off.policy.answered(new URL(HOST), 429, "120");
+    await off.go("request");
+    expect(off.sent).toHaveLength(1);
+  });
+});
+
+describe("Retry-After", () => {
+  const now = Date.parse("2026-12-31T00:00:00Z");
+  it.each([
+    ["30", 30_000],
+    ["0", 1000],
+    ["Thu, 31 Dec 2026 00:02:00 GMT", 120_000],
+    ["Wed, 30 Dec 2026 00:00:00 GMT", 1000],
+    ["99999999", 3_600_000],
+    ["-5", undefined],
+    ["1.5", undefined],
+    ["soon", undefined],
+    ["", undefined],
+    [undefined, undefined],
+  ])("%s", (value, ms) => expect(retryAfter(value, now)).toBe(ms));
+
+  it("without it, waits longer each time, and again from the start after a good answer", () => {
+    const b = new BackOff();
+    let at = 0;
+    const next = (status: number) => {
+      const wait = b.answered("h", status, undefined, at);
+      at += (wait ?? 0) + 1;
+      return wait;
+    };
+    expect([429, 429, 429, 200, 429].map(next)).toEqual([10_000, 20_000, 40_000, undefined, 10_000]);
+    for (let i = 0; i < 10; i++) next(429);
+    expect(next(429)).toBe(300_000);
+  });
+
+  it("takes three 503 in a row, or one that says for how long", () => {
+    const b = new BackOff();
+    expect([503, 503, 200, 503, 503, 503].map((s, i) => b.answered("h", s, undefined, i))).toEqual([undefined, undefined, undefined, undefined, undefined, 10_000]);
+    expect(new BackOff().answered("h", 503, "7", 0)).toBe(7000);
+  });
+
+  it("counts several that were on their way together as one", () => {
+    const b = new BackOff();
+    expect([1, 2, 3].map((t) => b.answered("h", 429, undefined, t))).toEqual([10_000, undefined, undefined]);
+    // A good answer to an earlier request doesn't end the wait, and a longer one asked for counts.
+    b.answered("h", 200, undefined, 4);
+    b.answered("h", 429, "60", 5);
+    expect(b.wait("h", 6)).toEqual({ ms: 59_999, status: 429 });
+  });
+});
+
+describe("in the configuration", () => {
+  it("a host that isn't in the scope is an error, unless pages may ask for others", () => {
+    expect(() => configOf("{ hosts: { shop.tset: { perMinute: 5 } } }", ", unlistedAssets: refuse")).toThrow(/limits\.hosts\.shop\.tset: this host is not in the scope/);
+    expect(() => configOf("{ hosts: { cdn.test: { perMinute: 5 } } }", ", unlistedAssets: ask")).not.toThrow();
+    expect(configOf("{ hosts: { SHOP.test: { perMinute: 5 } } }").limits.hosts).toEqual({ "shop.test": { perMinute: 5 } });
+    expect(() => configOf("{ all: {} }")).toThrow(/give perSecond, perMinute or both/);
+  });
+});
+
+describe("in a run", () => {
+  it("forgets the files of a page that was left", async () => {
+    const files = Array.from({ length: 30 }, (_, i) => `/f${i}.js`);
+    const app = await testServer({ "/many": [200, "text/html", files.map((f) => `<script async src="${f}"></script>`).join("")], ...Object.fromEntries(files.map((f) => [f, [200, "text/javascript", "1"]])) });
+    const c = await started(config(app, "limits: { all: { perSecond: 4 } }"));
+    try {
+      await c.inPage("Anonymous", "test", async (p) => void (await p.goto(`${app.origin}/many`, { waitUntil: "commit" })));
+      await c.inPage("Anonymous", "test", async (p) => void (await p.goto(`${app.origin}/blank`, { waitUntil: "load" })));
+      await new Promise((r) => setTimeout(r, 1500));
+      const before = app.hits.length;
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(app.hits.length).toBe(before);
+      expect(app.hits.filter((h) => h.url.startsWith("/f")).length).toBeLessThan(30);
+      expect(c.policy.refusals).toEqual([]);
+    } finally {
+      await c.stop();
+      await app.close();
+    }
+  });
+
+  it("notices 429 from pages, scripts, direct requests and WebSockets of any State", async () => {
+    let status = 429;
+    const busy = createServer((request, response) => void response.writeHead(request.url === "/busy" ? status : 200, { "content-type": "text/plain", ...(request.url === "/busy" && { "retry-after": "2" }) }).end("x"));
+    busy.on("upgrade", (_, socket) => void socket.end("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+    await new Promise<void>((done) => busy.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(busy.address() as AddressInfo).port}`;
+    const c = await started(config({ origin } as never, "", "states: [{ name: One }, { name: Two }]"));
+    const send = (state: string, path: string) => c.send({ state, method: "GET", url: path });
+    try {
+      expect(await send("One", "/busy")).toMatchObject({ status: 429 });
+      expect(c.policy.backOff.list()).toMatchObject([{ host: "127.0.0.1", status: 429 }]);
+      const at = Date.now();
+      expect(await send("Two", "/ok")).toMatchObject({ status: 200 });
+      expect(Date.now() - at).toBeGreaterThan(1500);
+      status = 503;
+      await c.inPage("One", "test", async (p) => void (await p.goto(origin)));
+      await c.inPage("One", "test", async (p) => void (await p.evaluate(() => fetch("/busy").then((r) => r.status))));
+      expect(c.policy.backOff.list()).toMatchObject([{ status: 503 }]);
+      await until(() => !c.policy.backOff.list().length);
+      await c.inPage("One", "test", async (p) => void (await p.evaluate((u) => new Promise((done) => (new WebSocket(u).onerror = done)), `${origin.replace("http", "ws")}/ws`)));
+      expect(c.policy.backOff.list()).toMatchObject([{ status: 429, seconds: 3 }]);
+    } finally {
+      await c.stop();
+      busy.closeAllConnections();
+      busy.close();
+    }
+  });
+});

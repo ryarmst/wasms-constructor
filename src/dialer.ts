@@ -3,6 +3,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { createServer, type Server } from "node:http";
 import { connect, isIP, type AddressInfo, type Socket } from "node:net";
 import { addressKind } from "./address.js";
+import { connectThrough, type Upstream } from "./upstream.js";
 
 export type Lookup = (host: string) => Promise<string[]>;
 /** local: a host that has to have a local address. external: one that has to have a public address. */
@@ -18,6 +19,9 @@ export class DialError extends Error {}
  *
  * A name must not lead somewhere else than the engagement says: one that should be
  * on the internet not into this network, and one in this network not out of it.
+ *
+ * With a proxy, the checked address goes to the proxy and not the name. Only a proxy that is said to
+ * check addresses itself gets names. When the proxy fails, so does the connection.
  */
 export class Dialer {
   private server?: Server;
@@ -28,6 +32,7 @@ export class Dialer {
     private readonly reach: (host: string, port: number) => Reach,
     private readonly onRefuse: (host: string, port: number, why: string) => void = () => {},
     private readonly lookup: Lookup = systemLookup,
+    private readonly through?: Upstream,
   ) {}
 
   async dial(host: string, port: number): Promise<Socket> {
@@ -37,11 +42,13 @@ export class Dialer {
     };
     const reach = this.reach(host, port);
     if (reach === "refuse") throw refuse("not in scope");
+    if (this.through?.resolves && !isIP(host)) return this.viaProxy(this.through, host, host, port);
     const addresses = isIP(host) ? [host] : await this.lookup(host).catch(() => []);
     if (!addresses.length) throw new DialError(`${host}: no address found`);
     const wanted = reach === "external" ? "public" : "local";
     const address = addresses.find((a) => addressKind(a) === wanted);
     if (!address) throw refuse(`${addresses[0]} is not a ${wanted} address`);
+    if (this.through) return this.viaProxy(this.through, host, address, port);
     return new Promise((done, fail) => {
       const socket = connect({ host: address, port });
       this.sockets.add(socket);
@@ -54,6 +61,18 @@ export class Dialer {
       });
       socket.once("error", fail);
     });
+  }
+
+  private async viaProxy(proxy: Upstream, host: string, to: string, port: number): Promise<Socket> {
+    try {
+      return await connectThrough(proxy, to, port, (socket) => {
+        this.sockets.add(socket);
+        socket.once("close", () => this.sockets.delete(socket));
+      });
+    } catch (err) {
+      this.onRefuse(host, port, (err as Error).message);
+      throw err;
+    }
   }
 
   /** Listens as a CONNECT proxy, for mockttp to send its connections through. Returns the proxy URL. */

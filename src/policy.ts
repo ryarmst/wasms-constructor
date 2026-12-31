@@ -1,4 +1,5 @@
 import { Approvals, type Approval, type Asked, type Outcome } from "./approvals.js";
+import { BackOff, Budget, Window } from "./budget.js";
 import type { Classified } from "./classify.js";
 import type { Config, Protections, RuleConfig } from "./config.js";
 import type { Reach } from "./dialer.js";
@@ -48,8 +49,12 @@ export class Policy {
   /** Asset hosts that a person added, and those that wait for one. */
   readonly addedAssets = new Set<string>();
   readonly wantedAssets = new Map<string, { count: number; example: string; state: string; refused?: true }>();
-  private recent: number[] = [];
-  private recentFiles: number[] = [];
+  /** Nothing goes out any more, since the run is ending. What waits for a limit would otherwise keep it from that. */
+  ended = false;
+  private readonly recent: Window[];
+  private readonly recentFiles: Window[];
+  private readonly budgets = new Map<string, Budget>();
+  readonly backOff = new BackOff();
   private readonly targets: Array<{ host: string; port: number; secure: boolean; public: boolean }>;
 
   /** Called for each refused request. */
@@ -75,6 +80,9 @@ export class Policy {
     this.scope = new Scope(config.scope, fromModel);
     this.rules = [...config.rules];
     this.protections = { ...config.protections };
+    const { perMinute, perSecond, filesPerSecond } = config.limits;
+    this.recent = [new Window(perMinute, 60_000, `${perMinute} requests a minute`), new Window(perSecond, 1000, `${perSecond} requests a second`)];
+    this.recentFiles = filesPerSecond ? [new Window(filesPerSecond, 1000, `${filesPerSecond} files a second`)] : [];
     this.targets = config.scope.targets.map((t) => ({ u: new URL(t.origin), t })).map(({ u, t }) => ({ host: bare(u.hostname), port: portOf(u), secure: u.protocol === "https:", public: t.public }));
   }
 
@@ -176,48 +184,76 @@ export class Policy {
 
   /** Nothing goes out any more, whatever it is. */
   private get stopped(): string | undefined {
-    return this.scope.ended ? `out of scope: the engagement ended at ${this.scope.config.until}` : this.paused ? PAUSED : undefined;
+    return this.ended ? "the run is ending" : this.scope.ended ? `out of scope: the engagement ended at ${this.scope.config.until}` : this.paused ? PAUSED : undefined;
+  }
+
+  /** What holds for a host besides the limits of the run. Hosts of a sign-in only have a limit that names them. */
+  private budgetsOf(host: string, forSignIn: boolean): Budget[] {
+    const { all, hosts } = this.config.limits;
+    const budget = (key: string, rate: typeof all, whom: string) => {
+      if (!rate) return [];
+      const known = this.budgets.get(key) ?? new Budget(rate, whom);
+      this.budgets.set(key, known);
+      return [known];
+    };
+    const own = Object.hasOwn(hosts, host) ? hosts[host] : forSignIn ? undefined : hosts["*"];
+    return [...(forSignIn ? [] : budget("", all, "in all")), ...budget(host, own, `to ${host}`)];
   }
 
   /**
-   * Counts a request against the limits. Waits when the second or the minute is full. Returns the limit that refuses it, if one does.
+   * Counts a request against the limits, and waits while one is full. Returns the limit that refuses it, if one does.
    * `held` is asked at the last moment, since what was true before the wait may have changed.
+   * A page without its files shows nothing, so a file waits as long as it takes. So does what a sign-in host gets.
    */
-  async spend(classified: Classified, held: () => string | undefined, isFile = false): Promise<string | undefined> {
+  async spend(classified: Classified, held: () => string | undefined, url: URL, kind: "request" | "file" | "sign-in" = "request"): Promise<string | undefined> {
     const { limits } = this.config;
-    if (isFile) {
-      // A page without its scripts shows nothing, so a file waits as long as it takes.
-      for (const n = limits.filesPerSecond; ; ) {
+    const host = bare(url.hostname);
+    const budgets = this.budgetsOf(host, kind === "sign-in");
+    const counts = kind === "request";
+    const writes = counts && !classified.kinds.has("read");
+    const windows = [...(counts ? this.recent : kind === "file" ? this.recentFiles : []), ...budgets.flatMap((b) => [...b.all, ...(kind === "file" ? b.files : [])])];
+    const deadline = Date.now() + 20_000;
+    let queued = false;
+    try {
+      for (;;) {
         const why = this.stopped ?? held();
         if (why) return why;
+        if (counts && this.used.total >= limits.total) return `limit of ${limits.total} requests reached`;
+        if (writes && this.used.writes >= limits.writes) return `limit of ${limits.writes} writes reached`;
         const now = Date.now();
-        const wait = n && this.recentFiles.length >= n ? this.recentFiles.at(-n)! + 1000 - now : 0;
-        if (wait <= 0) {
-          if (n) this.recentFiles = [...this.recentFiles.slice(1 - n || this.recentFiles.length), now];
-          this.used.files++;
-          return undefined;
+        const waits = windows.map((w) => ({ ms: w.wait(now), what: `limit of ${w.what} reached` }));
+        const alone = this.backOff.wait(host, now);
+        if (alone) waits.push({ ms: alone.ms, what: `limit of the application: ${host} answered ${alone.status} and is left alone` });
+        // A request that waits for the same limit goes first.
+        if (kind === "file" && budgets.some((b) => b.waiting)) waits.push({ ms: 50, what: "" });
+        const longest = waits.reduce((a, b) => (b.ms > a.ms ? b : a), { ms: 0, what: "" });
+        if (longest.ms <= 0) {
+          for (const w of windows) w.add(now);
+          break;
         }
-        await new Promise((r) => setTimeout(r, wait + 5));
+        if (counts && now + longest.ms > deadline) return `${longest.what}; try again in ${Math.ceil(longest.ms / 1000)} seconds`;
+        if (counts && !queued) {
+          queued = true;
+          for (const b of budgets) b.waiting++;
+        }
+        // Not longer than a second at once, since a pause or the end of the run may come in between.
+        await new Promise((r) => setTimeout(r, Math.min(longest.ms + 5, 1000)));
       }
+    } finally {
+      if (queued) for (const b of budgets) b.waiting--;
     }
-    const writes = !classified.kinds.has("read");
-    const full = () => (this.stopped ?? held() ?? (this.used.total >= limits.total ? `limit of ${limits.total} requests reached` : writes && this.used.writes >= limits.writes ? `limit of ${limits.writes} writes reached` : undefined));
-    for (const deadline = Date.now() + 20_000; ; ) {
-      const now = Date.now();
-      this.recent = this.recent.filter((t) => t > now - 60_000);
-      const reached = full();
-      if (reached) return reached;
-      // How long until the oldest of the last n requests has left the window.
-      const [minute, second] = ([[limits.perMinute, 60_000], [limits.perSecond, 1000]] as const).map(([n, window]) => (this.recent.length < n ? 0 : this.recent.at(-n)! + window - now));
-      const wait = Math.max(minute!, second!);
-      if (wait <= 0) break;
-      if (now + wait > deadline) return `limit of ${minute! >= second! ? `${limits.perMinute} requests a minute` : `${limits.perSecond} requests a second`} reached; try again in ${Math.ceil(wait / 1000)} seconds`;
-      await new Promise((r) => setTimeout(r, wait + 5));
-    }
-    this.recent.push(Date.now());
-    this.used.total++;
+    if (kind === "file") this.used.files++;
+    if (counts) this.used.total++;
     if (writes) this.used.writes++;
     return undefined;
+  }
+
+  /** Notes an answer, since it can say that the application gets too much. */
+  answered(url: URL, status: number, retryAfter: string | undefined) {
+    if (!this.config.limits.backOff) return;
+    const host = bare(url.hostname);
+    const wait = this.backOff.answered(host, status, retryAfter);
+    if (wait) this.recorder.log("back-off", { host, status, seconds: Math.ceil(wait / 1000), ...(retryAfter ? { retryAfter: retryAfter.slice(0, 100) } : {}) });
   }
 
   refuse(refusal: Omit<Refusal, "at">, group: Group, classified?: Classified) {
