@@ -22,6 +22,7 @@ export interface Outcome {
   check?: boolean;
 }
 
+const GONE = "nobody waits for it any more";
 const MAX_BODY = 32 * 1024 * 1024;
 const first = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h) ?? "";
 const list = (headers: Record<string, string | string[] | undefined>) => Object.entries(headers).flatMap(([name, value]) => [value ?? []].flat().map((v) => ({ name, value: v })));
@@ -37,6 +38,10 @@ export class StateProxy {
   /** Where an answer that is on its way can be kept. */
   private readonly keep = new Map<string, { files: StaticCache; key: string; url: URL }>();
   private readonly started = new Map<string, { status: number; statusText: string; headers: Array<{ name: string; value: string }> }>();
+  /** Where a request went that has no answer yet. */
+  private readonly sent = new Map<string, URL>();
+  /** What the page asked for and no longer wants, while it still waits here. */
+  private readonly waiting = new Map<string, { gone: boolean }>();
   private readonly relays: WebSocketRelay[] = [];
   private readonly gate = new Gate();
 
@@ -89,8 +94,16 @@ export class StateProxy {
       const omitted = !body ? "the body could not be decoded" : !body.length && Number(first(r.headers["content-length"])) > 0 ? "the body was too large to record" : undefined;
       this.recorder.end(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers), ended: Date.now(), ...(body ? { body } : {}), ...(omitted ? { omitted } : {}) });
     });
-    await this.server.on("response-initiated", (r) => void this.started.set(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers) }));
+    await this.server.on("response-initiated", (r) => {
+      this.started.set(r.id, { status: r.statusCode, statusText: r.statusMessage, headers: list(r.headers) });
+      const to = this.sent.get(r.id);
+      if (to) this.policy.answered(to, r.statusCode, first(r.headers["retry-after"]) || undefined);
+      this.sent.delete(r.id);
+    });
     await this.server.on("abort", (r) => {
+      const waiting = this.waiting.get(r.id);
+      if (waiting) waiting.gone = true;
+      this.sent.delete(r.id);
       // An event stream that a page closes ends this way, and still shows that the route exists.
       const response = this.started.get(r.id);
       this.started.delete(r.id);
@@ -128,6 +141,7 @@ export class StateProxy {
 
     let known: Classified | undefined;
     const refuse = (rule: string) => {
+      if (rule === GONE) return { response: { statusCode: 403 } };
       policy.refuse({ id: r.id, call: state.call, state: state.name, method: r.method, url: r.url, rule }, group, known);
       if (call) call.refused = rule;
       return { response: { statusCode: 403, headers: { "content-type": "application/json" }, body: JSON.stringify({ refusedBy: "wasms-constructor", rule }) } };
@@ -145,6 +159,15 @@ export class StateProxy {
     }
     if (group === "other") return refuse(`${url.host} is not in scope${policy.wantAsset(url, r.method, destination, state.name) ? "; a person can add it as an asset host" : ""}`);
 
+    const waiting = { gone: false };
+    /** A page that was left would otherwise use up the limit with files that nobody waits for. */
+    const spend = async (classified: Classified, held: () => string | undefined, kind: Parameters<Policy["spend"]>[3]) => {
+      this.waiting.set(r.id, waiting);
+      const limit = await policy.spend(classified, () => (waiting.gone ? GONE : held()), url, kind);
+      this.waiting.delete(r.id);
+      if (!limit) this.sent.set(r.id, url);
+      return limit;
+    };
     const sent = await this.bodyOf(r);
     const classified = classify({ method: r.method, url, headers: r.headers, body: sent });
     known = classified;
@@ -165,11 +188,14 @@ export class StateProxy {
       const kept = fromCache();
       if (kept) return kept;
       if (group === "asset") {
-        const limit = isFile ? await policy.spend(classified, () => state.held(classified), true) : undefined;
+        const limit = await spend(classified, () => state.held(classified), "file");
         if (limit) return refuse(limit);
         if (key) this.keep.set(r.id, { files, key, url });
         for (const h of ["cookie", "authorization"]) delete headers[h];
         if (destination === "script") this.scripts.set(r.id, r.url);
+      } else {
+        const limit = await spend(classified, () => undefined, "sign-in");
+        if (limit) return refuse(limit);
       }
       this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: `${url.origin}${url.pathname}` });
       return { headers };
@@ -200,7 +226,7 @@ export class StateProxy {
       }
       headers[state.config.header.toLowerCase()] = value;
     }
-    const limit = await policy.spend(classified, () => state.held(classified, { url, isCheck: call?.check === true }), isFile);
+    const limit = await spend(classified, () => state.held(classified, { url, isCheck: call?.check === true }), isFile ? "file" : "request");
     if (limit) {
       permit.undo();
       return refuse(limit);

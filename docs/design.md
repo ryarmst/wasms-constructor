@@ -315,9 +315,15 @@ A page can put data into the address of an image, so an unlisted asset host is a
 
 A target has a local address, or it says `public: true` and has a public one. The dialer refuses the other kind for each, so a name cannot lead from the internet into the tester's network, or the other way round.
 
+With `upstreamProxy`, the dialer asks a proxy for the connection, and never connects past it. It looks the name up, checks the address, and gives the proxy that address. To look a name up at the proxy instead would hide the address from this check, and a second lookup here would leak the name and prove nothing about the first. So this needs `checksAddresses: true`, with which a person says that the proxy refuses the wrong addresses.
+
 ### Limits and the cache
 
-The limits are for what the application has to work on: pages, calls and messages. Scripts, styles, fonts and images that a page loads as a part of itself are recognised by `Sec-Fetch-Dest`, or on plain HTTP by their file name, and do not count. A page can ask for any read of a target in this way, for example with an image. The rules still hold for it. `filesPerSecond` slows these files down for programs that limit every request, and is off by default.
+The limits are for what the application has to work on: pages, calls and messages. Scripts, styles, fonts and images that a page loads as a part of itself are recognised by `Sec-Fetch-Dest`, or on plain HTTP by their file name, and do not count. A page can ask for any read of a target in this way, for example with an image. The rules still hold for it. `filesPerSecond` slows these files down, and is off by default.
+
+A program that limits every request needs one limit for both. `limits.all` holds for the run and `limits.hosts` for each host, over all States. A page can have more files than a minute has room for, so files take at most three quarters of it, and other requests go first when both wait. Otherwise nothing else would get through until the page is complete.
+
+The constructor also listens to the application. After a `429` it leaves that host alone for as long as `Retry-After` says. A `503` counts only with that header, or when it comes three times in a row, because it can be about a single request. The wait is at most an hour, so that a wrong header does not end the run.
 
 The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
 

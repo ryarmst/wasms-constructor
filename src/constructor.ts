@@ -12,6 +12,7 @@ import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
 import { addToken, crlf, hasToken, pageToken } from "./csrf.js";
 import { Dialer, systemLookup, type Lookup } from "./dialer.js";
+import { isThere } from "./upstream.js";
 import { Leads, pageTemplate, routeOf, shortest, withoutAnchor, type Lead } from "./leads.js";
 import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
@@ -174,13 +175,14 @@ export class Constructor {
       }
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [] }, r.rule));
+    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the run is ending|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [] }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.loans = new Loans(this.lender());
     this.dialer = new Dialer(
       (host, port) => this.policy.reach(host, port),
       (host, port, why) => this.recorder.log("connection-refused", { host, port, why }),
       options.lookup,
+      config.upstreamProxy,
     );
     mkdirSync(join(folder, "sessions"), { recursive: true, mode: 0o700 });
     this.tokens = this.loadTokens();
@@ -210,6 +212,8 @@ export class Constructor {
   /** Says at the start what the dialer would refuse later. A name that is not known here yet may be known then. */
   private async checkAddress({ origin, public: onInternet }: Config["scope"]["targets"][number]) {
     const host = bare(new URL(origin).hostname);
+    // The proxy looks names up. Asking here as well would tell the local network what is being tested.
+    if (this.config.upstreamProxy?.resolves && !isIP(host)) return;
     let timer!: NodeJS.Timeout;
     const addresses = isIP(host) ? [host] : await Promise.race([(this.options.lookup ?? systemLookup)(host).catch(() => []), new Promise<string[]>((done) => (timer = setTimeout(() => done([]), 5000)))]).finally(() => clearTimeout(timer));
     const kinds = addresses.map(addressKind);
@@ -231,6 +235,8 @@ export class Constructor {
     const handles = [...new Set(this.config.states.flatMap((s) => s.secret ?? []))];
     const missing = handles.length ? await this.secrets.missing(handles) : [];
     if (missing.length) throw new ConfigError(`no secret named ${missing.join(", ")}`);
+    const { upstreamProxy: proxy } = this.config;
+    if (proxy && !(await isThere(proxy))) throw new ConfigError(`the proxy ${proxy.host}:${proxy.port} cannot be reached. Nothing is sent without it.`);
     await Promise.all(this.config.scope.targets.map((t) => this.checkAddress(t)));
     try {
       await this.open();
@@ -268,6 +274,7 @@ export class Constructor {
     let timer!: NodeJS.Timeout;
     await Promise.race([loans, new Promise((done) => (timer = setTimeout(done, 5000)))]);
     clearTimeout(timer);
+    this.policy.ended = true;
     await Promise.all([...this.states.values()].map((s) => s.proxy.stop()));
     await this.dialer.close();
     for (const { session } of this.states.values()) session.forget();

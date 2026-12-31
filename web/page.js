@@ -186,7 +186,7 @@ function render(s) {
     const signIn = e.querySelector(".sign-in");
     if (signIn) signIn.disabled = x.owner !== "agent" || s.paused;
   });
-  $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes, and ${s.used.files} files that are not counted`;
+  $("used").textContent = `${s.used.total} of ${s.limits.total} requests, ${s.used.writes} of ${s.limits.writes} writes, and ${s.used.files} files that are not counted${s.leftAlone.map((h) => `. ${h.host} answered ${h.status} and is left alone for ${h.seconds} seconds`).join("")}`;
 
   sync($("protections"), protections, ([name]) => name, ([name]) => {
     const box = make("input", { type: "checkbox" });

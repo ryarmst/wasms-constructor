@@ -119,6 +119,9 @@ export function createServer(c: Constructor): McpServer {
       const off = Object.entries(c.policy.protections).filter(([, on]) => !on).map(([name]) => name);
       if (off.length) lines.push("", `Protections that the operator turned off: ${off.join(", ")}`);
       lines.push("", `Used: ${used.total} of ${limits.total} requests, ${used.writes} of ${limits.writes} writes, at most ${limits.perSecond} a second and ${limits.perMinute} a minute`, `Not counted: ${used.files} files that pages loaded, and ${used.cached} taken from the cache instead`);
+      const rates = [...(limits.all ? [["everything", limits.all] as const] : []), ...Object.entries(limits.hosts).map(([host, rate]) => [host === "*" ? "each other host" : host, rate] as const)];
+      for (const [whom, { perSecond, perMinute }] of rates) lines.push(`With files, for ${whom}: at most ${[perSecond && `${perSecond} a second`, perMinute && `${perMinute} a minute`].filter(Boolean).join(" and ")}`);
+      for (const { host, status, seconds } of c.policy.backOff.list()) lines.push(`${host} answered ${status}, so nothing is sent there for another ${seconds} seconds. Work on something else, or use wait.`);
       const requests = c.people.all.slice(-10);
       if (requests.length) lines.push("", "Person requests:", ...requests.map((r) => `  ${r.id} ${r.kind} for ${r.state}: ${r.status}${r.status === "open" ? `, expires in ${Math.max(0, Math.round((r.expires - Date.now()) / 1000))} s` : ""}`));
       const counts = Map.groupBy(c.leads.all, (l) => l.status);

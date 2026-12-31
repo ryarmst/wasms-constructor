@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isSeq, parse, parseDocument } from "yaml";
 import * as z from "zod";
+import type { Upstream } from "./upstream.js";
 
 export const regex = z.string().refine((s) => {
   try {
@@ -149,6 +150,22 @@ export type Protections = Record<Protection, boolean>;
 const all = (on: boolean): Protections => ({ approvals: on, signOut: on, readOnlyCrawl: on });
 export const Protections = z.union([Switch.transform(all), z.strictObject({ approvals: Switch.default(true), signOut: Switch.default(true), readOnlyCrawl: Switch.default(true) })]);
 
+const Rate = z.strictObject({ perSecond: z.number().int().positive().optional(), perMinute: z.number().int().positive().optional() }).refine((r) => r.perSecond || r.perMinute, "give perSecond, perMinute or both");
+
+/** A proxy for every connection to the application. What is refused here would otherwise promise something that nobody checks. */
+const UpstreamProxy = z.strictObject({ url: z.string(), checksAddresses: z.boolean().default(false) }).transform(({ url, checksAddresses }, ctx): Upstream => {
+  const refuse = (message: string) => {
+    ctx.addIssue({ code: "custom", message });
+    return z.NEVER;
+  };
+  // Without the scheme, since an address of http:// loses its port when that is 80.
+  const [, scheme = "", bracketed, name, port = ""] = /^(http|socks5|socks5h):\/\/(?:\[([0-9a-f:]+)\]|([a-z0-9.-]+)):(\d+)\/?$/i.exec(url) ?? [];
+  if (!scheme || Number(port) < 1 || Number(port) > 65535) return refuse("use socks5://host:port, socks5h://host:port or http://host:port, without a user name or password");
+  if (scheme.toLowerCase() === "socks5h" && !checksAddresses) return refuse("with socks5h the proxy looks names up, so nothing here can check where they lead. Say `checksAddresses: true` if the proxy itself refuses private addresses, or use socks5");
+  if (scheme.toLowerCase() === "socks5" && checksAddresses) return refuse("with socks5 names are looked up here. Use socks5h if the proxy should do that and check the addresses");
+  return { kind: scheme.toLowerCase() === "http" ? "http" : "socks", host: (bracketed ?? name)!, port: Number(port), resolves: checksAddresses };
+});
+
 const Config = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and -"),
   scope: Scope,
@@ -169,14 +186,24 @@ const Config = z.strictObject({
       total: z.number().int().positive().default(5000),
       writes: z.number().int().nonnegative().default(300),
       codes: z.number().int().nonnegative().default(5),
+      /** For everything that is sent, the files of pages included. */
+      all: Rate.optional(),
+      /** The same for one host. `*` is each host that has no line of its own. */
+      hosts: z.record(z.string().toLowerCase(), Rate).default({}),
+      /** Leave a host alone for a while that answers 429, or 503 again and again. */
+      backOff: z.boolean().default(true),
     })
     .prefault({}),
   identify: Identify.prefault({}),
+  upstreamProxy: UpstreamProxy.optional(),
   /** Static files that a State has received are not requested again. */
   cache: z.boolean().default(true),
   agent: Agent.optional(),
   states: z.array(State).min(1).refine((s) => new Set(s.map((x) => x.name.toLowerCase())).size === s.length, "State names must differ"),
 }).superRefine((c, ctx) => {
+  // A host that is written wrong would have no limit, and nothing would say so.
+  const known = [...c.scope.targets.map((t) => new URL(t.origin).hostname), ...c.scope.signIn, ...c.scope.localSignIn, ...c.scope.assets].map((h) => h.replace(/^\[|\]$/g, "").toLowerCase());
+  for (const host of Object.keys(c.limits.hosts)) if (host !== "*" && !known.includes(host) && c.scope.unlistedAssets === "refuse") ctx.addIssue({ code: "custom", path: ["limits", "hosts", host], message: "this host is not in the scope. Write only its name, without a scheme or port" });
   // A tunnel to the application would be the way around the rules that the container is there to close.
   const bare = (h: string) => h.replace(/\.$/, "");
   const loopback = (h: string) => /^(localhost|.*\.localhost|127\..*|0\.0\.0\.0|\[::1?\]|\[::ffff:7f.*\])$/.test(h);
