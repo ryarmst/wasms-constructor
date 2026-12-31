@@ -84,6 +84,29 @@ describe("a limit for everything", () => {
     expect([done, named.used.total]).toEqual([2, 0]);
   });
 
+  it("doesn't hold up files of other hosts for a request that waits only for its own host", async () => {
+    const { go, policy, times } = run("{ all: { perSecond: 5 }, hosts: { api.test: { perMinute: 1 } } }");
+    policy.answered(new URL(HOST), 429, "15");
+    void go("request", HOST);
+    void go("request", "http://api.test");
+    void go("request", "http://api.test");
+    for (let i = 0; i < 10; i++) void go("file", "http://cdn.test");
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(times("file")).toHaveLength(10);
+  });
+
+  it("refuses at a sign-in host that wants to be left alone for long, since a person waits there", async () => {
+    const { go, policy, sent, refused } = run("{}");
+    policy.answered(new URL("http://idp.test"), 429, "5");
+    const soon = go("sign-in", "http://idp.test");
+    await vi.advanceTimersByTimeAsync(5100);
+    await soon;
+    expect(sent).toHaveLength(1);
+    policy.answered(new URL("http://idp.test"), 429, "120");
+    await go("sign-in", "http://idp.test");
+    expect(refused).toEqual(["limit of the application: idp.test answered 429 and is left alone; try again in 120 seconds"]);
+  });
+
   it("notices a pause while a file waits", async () => {
     const { go, policy, refused } = run("{ all: { perMinute: 1 } }");
     void go("file");
@@ -147,6 +170,20 @@ describe("Retry-After", () => {
     expect(new BackOff().answered("h", 503, "7", 0)).toBe(7000);
   });
 
+  it("counts 503 apart from 429", () => {
+    const from = (...all: number[]) => {
+      const b = new BackOff();
+      let at = 0;
+      return all.map((s) => {
+        const wait = b.answered("h", s, undefined, at);
+        at += (wait ?? 0) + 1;
+        return wait;
+      });
+    };
+    expect(from(503, 503, 429)).toEqual([undefined, undefined, 10_000]);
+    expect(from(429, 503, 503, 503, 503)).toEqual([10_000, undefined, undefined, 20_000, 40_000]);
+  });
+
   it("counts several that were on their way together as one", () => {
     const b = new BackOff();
     expect([1, 2, 3].map((t) => b.answered("h", 429, undefined, t))).toEqual([10_000, undefined, undefined]);
@@ -167,6 +204,23 @@ describe("in the configuration", () => {
 });
 
 describe("in a run", () => {
+  it("notices 429 from a sign-in host", async () => {
+    const app = await testServer();
+    const idp = createServer((_, response) => void response.writeHead(429, { "retry-after": "30" }).end("x"));
+    await new Promise<void>((done) => idp.listen(0, "127.0.0.1", done));
+    const login = `http://idp.test:${(idp.address() as AddressInfo).port}/login`;
+    const c = await started(config(app, "", `states: [{ name: Alice, signIn: form, secret: alice, loginUrl: "${login}" }]`, `targets: [{ origin: "${app.origin}" }], localSignIn: [idp.test]`), { alice: { username: "alice", password: "x" } }, { lookup: async () => ["127.0.0.1"] });
+    try {
+      expect(await c.signIn("Alice")).toMatchObject({ ok: false });
+      expect(c.policy.backOff.list()).toMatchObject([{ host: "idp.test", status: 429 }]);
+    } finally {
+      await c.stop();
+      idp.closeAllConnections();
+      idp.close();
+      await app.close();
+    }
+  });
+
   it("forgets the files of a page that was left", async () => {
     const files = Array.from({ length: 30 }, (_, i) => `/f${i}.js`);
     const app = await testServer({ "/many": [200, "text/html", files.map((f) => `<script async src="${f}"></script>`).join("")], ...Object.fromEntries(files.map((f) => [f, [200, "text/javascript", "1"]])) });

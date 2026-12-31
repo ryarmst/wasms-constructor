@@ -203,7 +203,8 @@ export class Policy {
   /**
    * Counts a request against the limits, and waits while one is full. Returns the limit that refuses it, if one does.
    * `held` is asked at the last moment, since what was true before the wait may have changed.
-   * A page without its files shows nothing, so a file waits as long as it takes. So does what a sign-in host gets.
+   * A page without its files shows nothing, so a file waits as long as it takes. So does what a sign-in host gets,
+   * unless that host itself asks for a long wait: a person may be looking at the page.
    */
   async spend(classified: Classified, held: () => string | undefined, url: URL, kind: "request" | "file" | "sign-in" = "request"): Promise<string | undefined> {
     const { limits } = this.config;
@@ -213,7 +214,13 @@ export class Policy {
     const writes = counts && !classified.kinds.has("read");
     const windows = [...(counts ? this.recent : kind === "file" ? this.recentFiles : []), ...budgets.flatMap((b) => [...b.all, ...(kind === "file" ? b.files : [])])];
     const deadline = Date.now() + 20_000;
-    let queued = false;
+    /** The budgets whose files let this request go first. */
+    let queued: Budget[] = [];
+    const queue = (next: Budget[]) => {
+      for (const b of queued) b.waiting--;
+      for (const b of next) b.waiting++;
+      queued = next;
+    };
     try {
       for (;;) {
         const why = this.stopped ?? held();
@@ -231,16 +238,14 @@ export class Policy {
           for (const w of windows) w.add(now);
           break;
         }
-        if (counts && now + longest.ms > deadline) return `${longest.what}; try again in ${Math.ceil(longest.ms / 1000)} seconds`;
-        if (counts && !queued) {
-          queued = true;
-          for (const b of budgets) b.waiting++;
-        }
+        if ((counts || (kind === "sign-in" && alone)) && now + longest.ms > deadline) return `${longest.what}; try again in ${Math.ceil(longest.ms / 1000)} seconds`;
+        // Only where this budget is what it waits for. Files of other hosts would otherwise wait for nothing.
+        if (counts) queue(budgets.filter((b) => b.all.some((w) => w.wait(now) === longest.ms)));
         // Not longer than a second at once, since a pause or the end of the run may come in between.
         await new Promise((r) => setTimeout(r, Math.min(longest.ms + 5, 1000)));
       }
     } finally {
-      if (queued) for (const b of budgets) b.waiting--;
+      queue([]);
     }
     if (kind === "file") this.used.files++;
     if (counts) this.used.total++;

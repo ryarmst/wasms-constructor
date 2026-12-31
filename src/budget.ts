@@ -58,11 +58,11 @@ export function retryAfter(value: string | undefined, now = Date.now()): number 
  * Retry-After it takes three in a row.
  */
 export class BackOff {
-  private readonly hosts = new Map<string, { until: number; inARow: number; status: number }>();
+  private readonly hosts = new Map<string, { until: number; waits: number; unsure: number; status: number }>();
 
   /** Gives how long the host is left alone, if this answer began that. */
   answered(host: string, status: number, header: string | undefined, now = Date.now()): number | undefined {
-    const known = this.hosts.get(host) ?? { until: 0, inARow: 0, status };
+    const known = this.hosts.get(host) ?? { until: 0, waits: 0, unsure: 0, status };
     const held = known.until > now;
     if (status !== 429 && status !== 503) {
       if (!held) this.hosts.delete(host);
@@ -75,10 +75,9 @@ export class BackOff {
       if (asked) known.until = Math.max(known.until, now + asked);
       return undefined;
     }
-    known.inARow++;
-    const nth = status === 429 ? known.inARow : known.inARow - 2;
-    if (!asked && nth < 1) return undefined;
-    const wait = asked ?? Math.min(FIRST_WAIT * 2 ** (nth - 1), LONGEST_OWN);
+    if (status === 503 && ++known.unsure < 3 && !asked) return undefined;
+    const wait = asked ?? Math.min(FIRST_WAIT * 2 ** known.waits, LONGEST_OWN);
+    known.waits++;
     Object.assign(known, { until: now + wait, status });
     return wait;
   }

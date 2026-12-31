@@ -194,7 +194,7 @@ export class StateProxy {
         for (const h of ["cookie", "authorization"]) delete headers[h];
         if (destination === "script") this.scripts.set(r.id, r.url);
       } else {
-        const limit = await policy.spend(classified, () => undefined, url, "sign-in");
+        const limit = await spend(classified, () => undefined, "sign-in");
         if (limit) return refuse(limit);
       }
       this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: `${url.origin}${url.pathname}` });

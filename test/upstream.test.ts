@@ -134,6 +134,14 @@ describe("a proxy", () => {
     await proxy.close();
   });
 
+  it("refuses an answer it can't read, and a name that is too long", async () => {
+    const odd = await listening(createServer((s) => void s.once("data", () => (s.write(Buffer.from([5, 0])), s.once("data", () => s.write(Buffer.from([5, 0, 0, 9, 200, 0, 0, 0, 0, 0])))))), []);
+    const to = { kind: "socks", host: "127.0.0.1", port: Number(odd.url("http").split(":")[2]), resolves: true } as const;
+    await expect(connectThrough(to, "shop.test", 80)).rejects.toThrow(/its answer cannot be read/);
+    await expect(connectThrough(to, "a".repeat(256), 80)).rejects.toThrow(/the name is too long/);
+    await odd.close();
+  });
+
   it("still gets only checked addresses, when names are looked up here", async () => {
     const proxy = await socks();
     const names = { "shop.test": [PUBLIC] };

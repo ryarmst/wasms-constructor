@@ -72,9 +72,16 @@ export async function connectThrough({ kind, host, port }: Upstream, to: string,
       if (version !== 5) throw new Error("it is not a SOCKS5 proxy");
       if (method !== 0) throw new Error("it asks for a password, which is not supported");
       const name = Buffer.from(to, "latin1");
+      if (name.length > 255) throw new Error("the name is too long");
       const address = isIPv4(to) || isIPv6(to) ? Buffer.from([isIPv4(to) ? 1 : 4, ...ipaddr.parse(to).toByteArray()]) : Buffer.concat([Buffer.from([3, name.length]), name]);
       socket.write(Buffer.concat([Buffer.from([5, 1, 0]), address, Buffer.from([toPort >> 8, toPort & 255])]));
-      const answer = await take((b) => (b.length < 2 || (b[1] === 0 && b.length < 5) ? undefined : b[1] !== 0 ? 2 : 6 + (b[3] === 1 ? 4 : b[3] === 4 ? 16 : 1 + b[4]!)));
+      const answer = await take((b) => {
+        if (b.length < 2 || (b[1] === 0 && b.length < 5)) return undefined;
+        if (b[1] !== 0) return 2;
+        const size = { 1: 4, 3: 1 + b[4]!, 4: 16 }[b[3]!];
+        if (!size) throw new Error("its answer cannot be read");
+        return 6 + size;
+      });
       if (answer[1] !== 0) throw new Error(SOCKS_ERRORS[answer[1]!] ?? `it answered with the error ${answer[1]}`);
     }
   } catch (err) {
