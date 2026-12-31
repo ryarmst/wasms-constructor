@@ -23,6 +23,9 @@ export interface Rate {
   perMinute?: number | undefined;
 }
 
+/** The host counts what arrives. Requests that had to connect first arrive later, and so closer to the next ones. */
+const SLACK = 100;
+
 /** Everything that one host gets, or all of them together, the files of pages included. */
 export class Budget {
   /** Requests that wait for it. Files let them go first. */
@@ -32,8 +35,8 @@ export class Budget {
   readonly files: Window[];
 
   constructor({ perSecond, perMinute }: Rate, whom: string) {
-    this.all = [...(perMinute ? [new Window(perMinute, 60_000, `${perMinute} requests a minute ${whom}`)] : []), ...(perSecond ? [new Window(perSecond, 1000, `${perSecond} requests a second ${whom}`)] : [])];
-    this.files = perMinute ? [new Window(Math.max(1, perMinute - Math.ceil(perMinute / 4)), 60_000, `files for ${whom}`)] : [];
+    this.all = [...(perMinute ? [new Window(perMinute, 60_000 + SLACK, `${perMinute} requests a minute ${whom}`)] : []), ...(perSecond ? [new Window(perSecond, 1000 + SLACK, `${perSecond} requests a second ${whom}`)] : [])];
+    this.files = perMinute ? [new Window(Math.max(1, perMinute - Math.ceil(perMinute / 4)), 60_000 + SLACK, `files for ${whom}`)] : [];
   }
 }
 

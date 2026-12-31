@@ -64,8 +64,8 @@ describe("a limit for everything", () => {
     await vi.advanceTimersByTimeAsync(100);
     const count = (host: string) => sent.filter((s) => s.host === host).length;
     expect([sent.length, count("api.test"), count("shop.test") <= 6]).toEqual([10, 2, true]);
-    expect(refused).toContain("limit of 2 requests a minute to api.test reached; try again in 60 seconds");
-    expect(refused).toContain("limit of 10 requests a minute in all reached; try again in 60 seconds");
+    expect(refused).toContain("limit of 2 requests a minute to api.test reached; try again in 61 seconds");
+    expect(refused).toContain("limit of 10 requests a minute in all reached; try again in 61 seconds");
   });
 
   it("slows a sign-in host only if its limit names it, and never refuses there", async () => {
