@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { normaliseField, type Classified } from "./classify.js";
+import { namesOf, normaliseField, type Classified } from "./classify.js";
 import type { RuleConfig } from "./config.js";
 import { generalise } from "./leads.js";
 import { portOf } from "./rules.js";
@@ -109,6 +109,10 @@ function essence(body: Buffer, contentType: string, isMessage: boolean): { cover
   return exact();
 }
 
+/** The same for requests that differ only in what is new each time, such as a token or the number of a call. */
+export const likeness = (method: string, url: URL, body: Buffer, contentType: string): string =>
+  createHash("sha256").update(JSON.stringify([method, url.origin, url.pathname, [...url.searchParams].filter(([name]) => !volatile(name)), essence(body, contentType, false).covered])).digest("hex");
+
 function describe(a: Asked): { key: string; approval: Omit<Approval, "id" | "count" | "first" | "last" | "status"> } {
   const { url, classified, method, state } = a;
   const contentType = String(a.headers["content-type"] ?? "");
@@ -127,16 +131,18 @@ function describe(a: Asked): { key: string; approval: Omit<Approval, "id" | "cou
   return {
     key,
     approval: {
-      state, method, url: url.href, kinds: [...classified.kinds], operations: classified.operations, rule: a.rule, how: a.how, headers,
+      state, method, url: url.href, kinds: [...classified.kinds], operations: namesOf(classified), rule: a.rule, how: a.how, headers,
       body: text.slice(0, SHOWN), hidden: Buffer.byteLength(text.slice(SHOWN)), anyValue: [...free],
-      group: [method, url.origin, path, classified.operations.join(), a.rule].join(" "),
+      group: [method, url.origin, path, namesOf(classified).join(), a.rule].join(" "),
       ...(always ? { always } : {}),
     },
   };
 }
 
 /** A rule names a method, a path and operations. It cannot hold values, so the person sees its text before choosing it. */
-function alwaysRule({ classified: { kinds, operations }, method, url }: Asked, path: string): RuleConfig | undefined {
+function alwaysRule({ classified, method, url }: Asked, path: string): RuleConfig | undefined {
+  const { kinds } = classified;
+  const operations = namesOf(classified);
   if (kinds.has("opaque") || method === "MESSAGE" || url.pathname.includes("%")) return undefined;
   return {
     name: `approved: ${operations.join(", ") || `${method} ${path}`}`,

@@ -46,8 +46,9 @@ export class StaticCache {
     const control = text(headers["cache-control"]);
     if (status !== 200 || headers["set-cookie"] || /\b(no-store|no-cache)\b/.test(control) || /\bno-cache\b/.test(text(headers.pragma))) return;
     if (/\*|cookie|authorization/.test(text(headers.vary)) || /^text\/html/.test(text(headers["content-type"]))) return;
-    // Without the name of a file it can be anything, so the application has to say that it lasts.
-    if (!FILE.test(decode(url.pathname)) && !/\bimmutable\b|\bmax-age=[1-9]/.test(control)) return;
+    // Without the name of a file it can be anything, so the application has to say that it lasts, or that a script or style is the same for everyone.
+    const isCode = /^(text|application)\/((x-)?(java|ecma)script|css)\b/.test(text(headers["content-type"]));
+    if (!FILE.test(decode(url.pathname)) && !/\bimmutable\b|\bmax-age=[1-9]/.test(control) && !(isCode && /\bpublic\b/.test(control) && !/\bmax-age=0/.test(control))) return;
     if (body.length > this.most / 4) return;
     this.size += body.length - (this.kept.get(key)?.body.length ?? 0);
     this.kept.delete(key);

@@ -7,7 +7,8 @@ import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
-import { classify, effectiveMethod, SIGN_OUT } from "./classify.js";
+import { classify, effectiveMethod, namesOf, SIGN_OUT } from "./classify.js";
+import { chosenIn } from "./dispatch.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
 import { addToken, crlf, hasToken, pageToken } from "./csrf.js";
@@ -58,6 +59,8 @@ export type Sent = { status: number; headers: Record<string, string>; body: Buff
 interface Frontier {
   queue: string[];
   seen: Set<string>;
+  /** Left out, and told once. A link can still lead there. */
+  held: Set<string>;
   /** How many pages of a kind were opened: with the same parameters, and at the same path. */
   opened: Map<string, number>;
 }
@@ -98,15 +101,12 @@ const ANSWER_WITHIN = 40_000;
 const PER_PATTERN = 3;
 /** Of one path, whatever its parameters. Sorting and filtering a list gives no end of addresses. */
 const PER_PATH = 8;
-/** Parameters that choose the page in applications with one address for all of them, such as index.php?action=orders. */
-const CHOOSES = /^(page|action|act|route|module|controller|view|do|op|option|task|section|tab|mode|cmd|r|m|c|a|p)$/i;
 const FETCH_SCRIPTS = 60;
 
 /** The two kinds of page that an address is one of. */
 function kindsOf(address: string): { path: string; full: string } {
   const url = new URL(address);
-  const chosen = [...url.searchParams].filter(([n, v]) => CHOOSES.test(n) && /^[A-Za-z][\w./-]*$/.test(v)).map(([n, v]) => `${n}=${v}`);
-  const path = `${pageTemplate(url)}?${chosen.sort()}`;
+  const path = `${pageTemplate(url)}?${chosenIn(url.searchParams)}`;
   return { path, full: `${path}&${[...url.searchParams.keys()].sort()}` };
 }
 
@@ -163,7 +163,7 @@ export class Constructor {
       const url = new URL(e.url);
       if (!this.policy.isTarget(url)) return;
       const facts = factsOf(e);
-      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations });
+      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen });
       if (/html/i.test(typeOf(e)) && e.response!.body?.length) {
         const token = pageToken(e.response!.body.toString("utf8"));
         // Not with `runtime`, which refuses while the run is paused. What was under way still arrives then.
@@ -173,7 +173,7 @@ export class Constructor {
       }
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the run is ending|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [] }, r.rule));
+    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the run is ending|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [], chosen: facts?.chosen ?? [] }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.loans = new Loans(this.lender());
     this.dialer = new Dialer(
@@ -422,7 +422,7 @@ export class Constructor {
     const multipart = Object.entries(headers).find(([n]) => n.toLowerCase() === "content-type")?.[1];
     const boundary = /^multipart\/.*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(multipart ?? "");
     let body = request.body !== undefined && boundary ? crlf(request.body, boundary[1] ?? boundary[2]!) : request.body;
-    const facts = classify({ method: request.method, url, headers: Object.fromEntries(Object.entries(headers).map(([n, v]) => [n.toLowerCase(), v])), body: Buffer.from(body ?? "") });
+    const facts = classify({ method: request.method, url, headers: Object.fromEntries(Object.entries(headers).map(([n, v]) => [n.toLowerCase(), v])), body: Buffer.from(body ?? "") }, this.config.reads);
     const isRead = facts.kinds.has("read");
     return session.use(lead ? `send_request for lead ${lead.id}` : "send_request", async () => {
       const { context } = await this.browserOf(runtime);
@@ -463,7 +463,7 @@ export class Constructor {
       const { used, result } = await once();
       // A request from the page may have replaced the session while this one was on its way.
       if ("status" in result && result.status === 401 && isRead && !named && used !== `${session.tokens.get(url.origin)} ${await cookies()}`) return (await once()).result;
-      if (lead && isRead && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
+      if (lead && isRead && !facts.declared && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
       return "status" in result && notes.length ? { ...result, note: notes.join("\n") } : result;
     });
   }
@@ -471,14 +471,19 @@ export class Constructor {
   /** A 401 or 403 shows that a route exists only if a path that cannot exist gets another answer. */
   private async compareWithMadeUp(runtime: Runtime, lead: Lead, url: URL, status: number, headers: Record<string, string>): Promise<string> {
     const segments = url.pathname.split("/");
-    const template = lead.url.replace(/^https?:\/\/[^/]*/, "").split("/");
+    const [address = "", chosen] = lead.url.replace(/^https?:\/\/[^/]*/, "").split("?");
+    const template = address.split("/");
     // The last fixed part of the path. An unknown beginning makes the template shorter than the path.
     const fixed = template.findLastIndex((s) => s && !s.includes("{"));
     const at = fixed < 0 ? -1 : fixed + segments.length - template.length;
-    if (at < 0) return "";
-    segments[at] = `no-such-${randomBytes(4).toString("hex")}`;
+    if (at < 0 && !chosen) return "";
+    const madeUp = `no-such-${randomBytes(4).toString("hex")}`;
+    // Where a parameter chooses, every value of it has the same path.
+    const beside = new URL(url);
+    if (chosen) beside.searchParams.set(chosen.split("=")[0]!, madeUp);
+    else segments[at] = madeUp;
     runtime.session.how = `made-up path for lead ${lead.id}`;
-    const other = await this.fetchDirect(runtime, new URL(segments.join("/"), url).href, headers);
+    const other = await this.fetchDirect(runtime, chosen ? beside.href : new URL(segments.join("/"), url).href, headers);
     if ("refused" in other) return "";
     if (other.status === status) return `A made-up path beside it also gets ${status}, so this does not show that the route exists.`;
     this.leads.settle(lead.id, "confirmed", "a made-up path", `${status} for ${runtime.session.name}, and ${other.status} for a made-up path beside it`);
@@ -507,7 +512,7 @@ export class Constructor {
   async crawl(state: string, maxPages: number, start?: string): Promise<Crawled> {
     const runtime = this.runtime(state);
     const { session } = runtime;
-    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), opened: new Map() });
+    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map() });
     const notOpened: Crawled["notOpened"] = [];
     const add = (address: string, onlyInScripts = false) => {
       const url = withoutAnchor(new URL(address, this.origin));
@@ -515,7 +520,7 @@ export class Constructor {
       if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
       frontier.seen.add(url.href);
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
-      let { action, rule, signsOut } = this.checkRules("GET", url.href, {}, "");
+      let { action, rule, signsOut, operations } = this.checkRules("GET", url.href, {}, "");
       // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
       if (action === "allow" && route !== undefined) ({ action, rule, signsOut } = this.checkRoute(url.origin, route));
       if (action !== "allow") {
@@ -525,6 +530,13 @@ export class Constructor {
       }
       // Scripts name the address that ends the session more often than any other. While approvals are off, no rule holds a link to it.
       if (this.policy.protections.signOut && (onlyInScripts || !this.policy.protections.approvals) && (signsOut || SIGN_OUT.test(decode(url.pathname + url.search + url.hash)))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
+      // Nobody offers it as a link, and `?action=host.delete` may do it on a GET too. Once a page links to it, it is opened.
+      if (this.policy.protections.readOnlyCrawl && onlyInScripts && operations.length) {
+        frontier.seen.delete(url.href);
+        if (!frontier.held.has(url.href)) notOpened.push({ url: url.href, why: "only a script names it, and it may do more than show a page" });
+        frontier.held.add(url.href);
+        return;
+      }
       frontier.queue.push(url.href);
     };
     return session.use("crawl", async () => {
@@ -642,7 +654,7 @@ export class Constructor {
       return { url: s.url, states: s.states, source: readFileSync(this.recorder.scriptFile(s.hash, "js"), "utf8"), ...(existsSync(map) ? { map: readFileSync(map, "utf8") } : {}) };
     });
     const recorded = Map.groupBy(this.recorder.exchanges(true), (e) => (/^ws/.test(e.url) ? "sockets" : "requests"));
-    const found = await analyze({ scripts, exchanges: recorded.get("requests") ?? [], origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, routeBase: this.routeBase });
+    const found = await analyze({ scripts, exchanges: recorded.get("requests") ?? [], origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, reads: this.config.reads, routeBase: this.routeBase });
     for (const [address, state] of this.routes) this.leads.opened(address, state);
     // A script that names the WebSocket may have been read after it opened.
     for (const e of recorded.get("sockets") ?? []) if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state || "the recording", method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: [] });
@@ -664,8 +676,8 @@ export class Constructor {
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {
     const url = new URL(target, this.origin);
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-    const classified = classify({ method, url, headers: lower, body: Buffer.from(body) });
-    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: classified.operations, signsOut: !!classified.signsOut };
+    const classified = classify({ method, url, headers: lower, body: Buffer.from(body) }, this.config.reads);
+    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: namesOf(classified), signsOut: !!classified.signsOut };
   }
 
   // ---- Signing in ----

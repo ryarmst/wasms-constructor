@@ -20,6 +20,10 @@ describe("kind", () => {
     ["GET", { method: "GET" }, "read"],
     ["POST", json({ a: 1 }), "write"],
     ["DELETE", { method: "DELETE" }, "destructive"],
+    ["a WebDAV listing", { method: "PROPFIND", type: "application/xml", body: '<d:propfind xmlns:d="DAV:"><d:allprop/></d:propfind>' }, "read"],
+    ["a WebDAV report", { method: "REPORT", type: "application/xml", body: "<r/>" }, "read"],
+    ["a WebDAV listing that overrides its method", { method: "PROPFIND", headers: { "x-http-method-override": "DELETE" } }, "destructive"],
+    ["a WebDAV move", { method: "MOVE" }, "write"],
     ["an unknown method", { method: "PURGE" }, "write"],
     ["a GET with a body", json({ a: 1 }, { method: "GET" }), "write"],
     ["a method override header", { headers: { "x-http-method-override": "DELETE" } }, "destructive+write"],
@@ -29,6 +33,7 @@ describe("kind", () => {
     ["a GraphQL mutation", json({ query: "mutation { renameUser(id: 1) { id } }" }, { path: "/graphql" }), "write"],
     ["a GraphQL mutation that deletes", json({ query: "mutation { deleteUser(id: 1) { id } }" }, { path: "/graphql" }), "destructive+write"],
     ["a POST to an address that deletes", { path: "/boards/1/topics/5/destroy" }, "destructive+write"],
+    ["one of many at once", { path: "/z.php?action=host.massdelete" }, "destructive+write"],
     ["one in another spelling", { path: "/api/bulkDelete" }, "destructive+write"],
     ["one of an old application", { path: "/admin/delete_user.php" }, "destructive+write"],
     ["one that is escaped", { path: "/posts/3/%64estroy" }, "destructive+write"],
@@ -60,6 +65,28 @@ describe("kind", () => {
     expect(classify(facts(json({ jsonrpc: "2.0", method: "user.get", id: 1 }))).operations).toEqual(["user.get"]);
     expect(classify(facts(json({ query: "query Q { orders { id } }" }))).operations).toEqual(["Q", "orders"]);
   });
+});
+
+describe("requests that the engagement calls reads", () => {
+  const { reads } = parseConfig(`name: t\nscope: { targets: [{ origin: "http://127.0.0.1" }] }\nstates: [{ name: A }]\nreads: [{ path: "^/rpc$", operation: "\\\\.get$" }, { path: "^/app$", operation: "\\\\.(view|list)$" }, { path: "^/poll/" }]`);
+  const rpc = (...methods: string[]) => json(methods.map((method) => ({ jsonrpc: "2.0", method, id: 1 })), { path: "/rpc" });
+  const form = { type: "application/x-www-form-urlencoded" };
+  it.each<[string, Input, string]>([
+    ["a JSON-RPC method", rpc("host.get"), "read"],
+    ["a batch of them", rpc("host.get", "item.get"), "read"],
+    ["a batch with another one", rpc("host.get", "host.update"), "write"],
+    ["a batch with a deletion", rpc("host.get", "host.delete"), "destructive+write"],
+    ["a name that only holds it", rpc("host.get.update"), "write"],
+    ["a request without a name", json({}, { path: "/rpc" }), "write"],
+    ["another address", json({ jsonrpc: "2.0", method: "host.get" }, { path: "/rpc2" }), "write"],
+    ["an action in the address", { ...form, path: "/app?action=widget.view", body: "a=1" }, "read"],
+    ["an action in the address and another one in the body", { ...form, path: "/app?action=widget.view", body: "action=host.update" }, "write"],
+    ["an address on its own", { ...form, path: "/poll/7", body: "last=3" }, "read"],
+    ["one that a server may read as another", { ...form, path: "/poll/../save", body: "a=1" }, "write"],
+    ["one with another method behind it", { ...form, path: "/poll/7", body: "_method=PUT" }, "write"],
+    ["one that cannot be read", { ...form, path: "/poll/7", body: null }, "opaque+write"],
+    ["a sign-out", { ...form, path: "/poll/logout" }, "write"],
+  ])("%s", (_, input, expected) => expect([...classify(facts(input), reads).kinds].sort().join("+")).toBe(expected));
 });
 
 describe("the rules of the design", () => {

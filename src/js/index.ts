@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import type { Extracted, Script } from "./extract.js";
 
+export { scriptKey } from "./ast.js";
 export type { Call, Extracted, Operation, Position, Script } from "./extract.js";
 
 // Tests run the source, and a worker needs the built file. `npm test` builds first.
