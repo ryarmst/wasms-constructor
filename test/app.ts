@@ -11,7 +11,11 @@ import type { Secret, SecretProvider } from "../src/secrets.js";
 /** The rules of docs/design.md. */
 export const RULES = `
 rules:
-  - { name: no identity changes, match: { writes: true, bodyField: [role, isAdmin, permissions, password] }, then: ask }
+  - { name: no identity changes, match: { writes: true, bodyField: [role, isAdmin, permissions, password, newPassword] }, then: ask }
+  - { name: no identity changes, match: { writes: true, path: "(?<!cont)role|permission|privilege|passw(or)?d" }, then: ask }
+  - { name: no identity changes, match: { writes: true, operation: "(?<!cont)role|permission|privilege|passw(or)?d" }, then: ask }
+  - { name: accounts stay open, match: { writes: true, path: "/(users?|accounts?|members?|customers?|profiles?|me)(/[^/]+)?/([^/]*[-_])?(deactivate|disable|suspend|close)([-_/]|$)" }, then: ask }
+  - { name: accounts stay open, match: { writes: true, operation: "^(?=.*(deactivate|disable|suspend|close)).*(user|account|member|customer|profile)" }, then: ask }
   - { name: cannot be read, match: { kind: opaque }, then: ask }
   - { name: keep sessions alive, match: { signOut: true }, then: ask }
   - { name: reads that look like actions, match: { kind: read, path: "/(delete|remove|revoke|disable|reset|approve)(/|$)" }, then: ask }

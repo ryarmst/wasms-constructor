@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { classify, classifyMessage } from "../src/classify.js";
 import { parseConfig } from "../src/config.js";
@@ -119,6 +120,36 @@ describe("the rules of the design", () => {
     ["a DELETE", { method: "DELETE" }, "ask: destructive"],
     ["a DELETE that calls itself a POST", { headers: { "x-http-method-override": "DELETE" } }, "ask: destructive"],
   ])("%s", (_, input, expected) => expect(rule(input)).toBe(expected));
+
+  it("are the ones of the example", () => expect(parseConfig(readFileSync(new URL("../examples/shopfront.yaml", import.meta.url), "utf8")).rules).toEqual(rules));
+
+  it.each<[string, Input]>([
+    ["a role by its path", json({}, { path: "/api/admin/users/u_1/role" })],
+    ["a role by a path that ends otherwise", json({ id: 1 }, { path: "/user-roles/assign", method: "PUT" })],
+    ["a role by a mutation", json({ query: "mutation { assignUserRole(id: 1, value: ADMIN) { id } }" }, { path: "/graphql" })],
+    ["a role by JSON-RPC", json({ jsonrpc: "2.0", method: "user.setRole", params: [1, "admin"], id: 1 })],
+    ["a permission by its path", json({ allow: true }, { path: "/api/users/1/permissions" })],
+    ["a password by a mutation", json({ query: "mutation { changePassword(old: 1, new: 2) }" }, { path: "/graphql" })],
+    ["a password by its path", json({ old: "a", new: "b" }, { path: "/account/change-password" })],
+    ["a password by an action", { type: "application/x-www-form-urlencoded", path: "/admin.php", body: "action=changePassword&value=x" }],
+    ["a new password", json({ newPassword: "x" }, { path: "/api/me", method: "PATCH" })],
+    ["a new password, spelled otherwise", json({ new_password: "x" }, { path: "/api/me", method: "PATCH" })],
+  ])("hold a change of %s", (_, input) => expect(rule(input)).toBe(no));
+
+  it.each<[string, Input]>([
+    ["by a mutation", json({ query: "mutation { deactivateUser(id: 1) { id } }" }, { path: "/graphql" })],
+    ["by JSON-RPC", json({ jsonrpc: "2.0", method: "account.disable", id: 1 })],
+    ["by its path", { path: "/api/admin/users/7/deactivate" }],
+    ["of one's own", { path: "/account/close-account" }],
+  ])("hold the closing of an account %s", (_, input) => expect(rule(input)).toBe("ask: accounts stay open"));
+
+  it.each<[string, Input, string]>([
+    ["reading the roles", { method: "GET", path: "/api/roles" }, "allow: reads"],
+    ["a query for permissions", json({ query: "{ permissions { id } }" }, { path: "/graphql" }), "allow: reads"],
+    ["a name that only contains a role", json({ query: "mutation { controlExport(id: 1) { id } }" }, { path: "/graphql" }), "allow: other writes"],
+    ["closing something else", json({ query: "mutation { closeTicket(id: 1) { id } }" }, { path: "/graphql" }), "allow: other writes"],
+    ["an ordinary change of an account", json({ name: "x" }, { path: "/api/users/7", method: "PATCH" }), "allow: other writes"],
+  ])("let through %s", (_, input, expected) => expect(rule(input)).toBe(expected));
 
   it.each<[string, Input]>([
     ["deleting the session", { method: "DELETE", path: "/api/session" }],

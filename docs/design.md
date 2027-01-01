@@ -343,7 +343,19 @@ scope:
 
 rules:
   - name: no identity changes
-    match: { writes: true, bodyField: [role, isAdmin, permissions, password] }
+    match: { writes: true, bodyField: [role, isAdmin, permissions, password, newPassword] }
+    then: ask
+  - name: no identity changes
+    match: { writes: true, path: "(?<!cont)role|permission|privilege|passw(or)?d" }
+    then: ask
+  - name: no identity changes
+    match: { writes: true, operation: "(?<!cont)role|permission|privilege|passw(or)?d" }
+    then: ask
+  - name: accounts stay open
+    match: { writes: true, path: "/(users?|accounts?|members?|customers?|profiles?|me)(/[^/]+)?/([^/]*[-_])?(deactivate|disable|suspend|close)([-_/]|$)" }
+    then: ask
+  - name: accounts stay open
+    match: { writes: true, operation: "^(?=.*(deactivate|disable|suspend|close)).*(user|account|member|customer|profile)" }
     then: ask
   - name: cannot be read
     match: { kind: opaque }
@@ -389,6 +401,7 @@ states:
 - A request is **opaque** when the rules cannot tell what it does: a body that does not parse or exceeds the size limit, a persisted GraphQL query sent only as a hash, or a binary message. It has its own kind so that `other writes: allow` does not let it through.
 - `signOut` matches requests that look like a sign-out, in whatever form: `/logout`, `DELETE /api/session`, `POST /oauth/revoke`, `/connect/endsession`, `action=logout`, or a GraphQL or JSON-RPC operation such as `signOut` or `deleteSession`. A rule for the path `/logout` alone let `DELETE /api/session` through. It goes by names, so a sign-out with a name of its own still needs a `path` or `operation`.
 - `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects. It also matches a harmless member of the same name, such as `role` in the messages of a chat. Approving it once with `--always` allows that path from then on.
+- A field is not enough to recognise a change of identity. `POST /users/5/role` and the mutation `changePassword(old, new)` name it only in their path or operation, so *no identity changes* looks there too. *accounts stay open* does the same for `deactivateUser`, which names no deletion. Both go by common names. An application with names of its own needs rules of its own.
 - The model's `safety` value can make a request stricter and never more permissive, since the agent writes the model.
 
 **Protections** are switches that belong to the operator: `approvals`, `signOut` and `readOnlyCrawl`. Most runs are against isolated test systems, where a delete costs nothing and a person who has to approve it costs time. Without `approvals`, an `ask` counts as `allow`, and the log keeps the rule. The scope, `refuse` rules and limits are no protections in this sense and cannot be switched. The agent cannot change them either.
