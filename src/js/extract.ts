@@ -725,6 +725,12 @@ class Extraction {
   }
 
   private callParts?: Set<string>;
+  private callPaths?: Set<string>;
+
+  /** The paths of all calls and opened pages. */
+  private wholeCalls(): Set<string> {
+    return (this.callPaths ??= new Set([...this.calls.values(), ...this.out.pages].map(({ url }) => `/${templateKey(url.split("?")[0]!).replace(/^https?:\/\/[^/]*/, "").split("/").filter(Boolean).join("/")}`)));
+  }
 
   /** The addresses of all calls, and what they begin and end with. */
   private partsOfCalls(): Set<string> {
@@ -759,7 +765,8 @@ class Extraction {
     if (!chosen.length) return;
     const path = withChosen(`/${address}`, chosen);
     const known = (url: string) => url.replace(/^https?:\/\/[^/]*/, "").replace(/^\/?/, "/") === path;
-    if (this.out.calls.some((x) => known(x.url)) || this.out.pages.some((x) => known(x.url))) return;
+    // A call may also be put together from this and what comes before it.
+    if (this.out.calls.some((x) => known(x.url) || (text.startsWith("/") && x.url.endsWith(path))) || this.out.pages.some((x) => known(x.url))) return;
     if (this.once("paths", path) && this.out.paths.length < 1000) this.out.paths.push({ path, at: this.at(at) });
   }
 
@@ -785,11 +792,14 @@ class Extraction {
     if (absolute && !DOCUMENTATION.test(absolute[1]!.split(":")[0]!) && this.once("hosts", absolute[1]!)) this.out.hosts.push({ host: absolute[1]!, at: this.at(n) });
     if (this.routed.has(n)) return;
     if (text.includes("?")) this.choice(text, n);
-    const path = text.split(/[?#]/)[0]!;
+    // `/orders/:id` is filled in by a function that the extractor did not see.
+    const path = text.split(/[?#]/)[0]!.replace(/\/:(\w+)/g, "/{$1}");
     if (!/^\/[A-Za-z_][\w.~-]*(\/(?:[\w.~:-]|\{\w*\})+)*\/?$/.test(path) || STATIC.test(path)) return;
     // One word is as likely a page or a regular expression as an API.
     if (!/^\/(api|rest|graphql|gql|v\d+|rpc|ajax|services?|internal|admin)(\/|$)/i.test(path) && path.split("/").filter(Boolean).length < 2) return;
-    if (this.partsOfCalls().has(templateKey(path).replace(/\/$/, ""))) return;
+    const key = templateKey(path).replace(/\/$/, "");
+    // With parameters it is a whole address, also where a longer one begins like it.
+    if (path.includes("{") ? this.wholeCalls().has(key) : this.partsOfCalls().has(key)) return;
     if (this.once("paths", templateKey(path)) && this.out.paths.length < 1000) this.out.paths.push({ path, at: this.at(n) });
   }
 

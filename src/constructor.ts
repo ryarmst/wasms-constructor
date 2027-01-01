@@ -20,7 +20,7 @@ import { PersonRequests, type PersonRequest } from "./person.js";
 import { bare, outsideOf, Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
 import { decode, type Decision } from "./rules.js";
-import { isScript, Recorder, typeOf } from "./recorder.js";
+import { isScript, locationOf, Recorder, typeOf } from "./recorder.js";
 import { readHtml } from "./responses.js";
 import type { Exclusion } from "./scope.js";
 import { StateSecrets, type SecretProvider } from "./secrets.js";
@@ -63,12 +63,16 @@ interface Frontier {
   held: Set<string>;
   /** How many pages of a kind were opened: with the same parameters, and at the same path. */
   opened: Map<string, number>;
+  /** By the first name in the path, how many pages led out of the scope, less those that did not. */
+  left: Map<string, number>;
 }
 
 export interface Crawled {
   /** The status is 0 when only the route changed, so that nothing was loaded. */
   pages: Array<{ url: string; status: number; title: string }>;
   waiting: number;
+  /** How many of them are not like any page that was opened. */
+  fresh: number;
   notOpened: Array<{ url: string; why: string }>;
   requests: string[];
 }
@@ -103,25 +107,53 @@ const PER_PATTERN = 3;
 const PER_PATH = 8;
 const FETCH_SCRIPTS = 60;
 
-/** The two kinds of page that an address is one of. */
-function kindsOf(address: string): { path: string; full: string } {
+/** The end of a path up to its second name. `-/issues/{id}` is the same page below every project. */
+function endOf(path: string): string {
+  const [address = "", chosen] = path.replace(/^\w+:\/\/[^/]*/, "").split("?");
+  const parts = address.split("/").filter(Boolean);
+  let from = parts.length;
+  for (let names = 0; from > 0 && names < 2; ) if (!parts[--from]!.includes("{")) names++;
+  return `end ${parts.slice(from).join("/")}?${chosen}`;
+}
+
+const sectionOf = (address: string) => /^\w+:\/\/[^/]*\/[^/?#]*/.exec(address)?.[0] ?? address;
+
+/** The kinds of page that an address is one of. */
+function kindsOf(address: string): { path: string; full: string; end: string } {
   const url = new URL(address);
   const path = `${pageTemplate(url)}?${chosenIn(url.searchParams)}`;
-  return { path, full: `${path}&${[...url.searchParams.keys()].sort()}` };
+  return { path, full: `${path}&${[...url.searchParams.keys()].sort()}`, end: endOf(path) };
 }
 
 const waitingOf = ({ queue, opened }: Frontier) =>
   queue.map((url) => ({ url, ...kindsOf(url) })).filter(({ path, full }) => (opened.get(path) ?? 0) < PER_PATH && (opened.get(full) ?? 0) < PER_PATTERN);
 
-/** The next address to open: the first of those whose path was opened least. */
+function countOpened({ opened }: Frontier, address: string) {
+  const { path, full, end } = kindsOf(address);
+  for (const kind of [path, full, end]) opened.set(kind, (opened.get(kind) ?? 0) + 1);
+}
+
+/** Help that only leads to another site, for example. Such pages come last. */
+const isLeaving = ({ left }: Frontier, address: string) => (left.get(sectionOf(address)) ?? 0) >= 3;
+
+/**
+ * The next address to open: the first of those whose path was opened least. Among equals, one that ends like no page so far.
+ * Otherwise every project, branch and folder brings all of its pages again before a new kind has its turn.
+ */
 function nextOf(frontier: Frontier): string | undefined {
   const { opened } = frontier;
   const waiting = waitingOf(frontier);
   const count = (path: string) => opened.get(path) ?? 0;
+  const order = (w: (typeof waiting)[number]) => [isLeaving(frontier, w.url) ? 1 : 0, count(w.path), count(w.end)] as const;
   let best = waiting[0];
-  for (const w of waiting) if (count(w.path) < count(best!.path)) best = w;
+  let first = best && order(best);
+  for (const w of waiting) {
+    const own = order(w);
+    const at = own.findIndex((n, i) => n !== first![i]);
+    if (at >= 0 && own[at]! < first![at]!) [best, first] = [w, own];
+  }
   frontier.queue = waiting.filter((w) => w !== best).map((w) => w.url);
-  if (best) for (const kind of [best.path, best.full]) opened.set(kind, count(kind) + 1);
+  if (best) countOpened(frontier, best.url);
   return best?.url;
 }
 
@@ -134,6 +166,7 @@ export class Constructor {
   readonly origin: string;
   readonly leads: Leads;
   private analysis?: Promise<Analysis>;
+  private unread: Analysis | Error | undefined;
   lastAnalysis?: Analysis | { error: string };
   readonly tokens: { agent: string; operator: string };
   private readonly states = new Map<string, Runtime>();
@@ -163,7 +196,7 @@ export class Constructor {
       const url = new URL(e.url);
       if (!this.policy.isTarget(url)) return;
       const facts = factsOf(e);
-      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen });
+      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen, location: locationOf(e) });
       if (/html/i.test(typeOf(e)) && e.response!.body?.length) {
         const token = pageToken(e.response!.body.toString("utf8"));
         // Not with `runtime`, which refuses while the run is paused. What was under way still arrives then.
@@ -512,7 +545,7 @@ export class Constructor {
   async crawl(state: string, maxPages: number, start?: string): Promise<Crawled> {
     const runtime = this.runtime(state);
     const { session } = runtime;
-    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map() });
+    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map(), left: new Map() });
     const notOpened: Crawled["notOpened"] = [];
     const add = (address: string, onlyInScripts = false) => {
       const url = withoutAnchor(new URL(address, this.origin));
@@ -543,18 +576,42 @@ export class Constructor {
       session.readOnly = this.policy.protections.readOnlyCrawl;
       const since = Date.now();
       const pages: Crawled["pages"] = [];
+      let named: string | undefined;
       try {
         const page = await (await this.browserOf(runtime)).page();
-        if (start || !frontier.seen.size) add(start ?? "/");
-        for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
+        if (start || !frontier.seen.size) {
+          const url = withoutAnchor(new URL(start ?? "/", this.origin)).href;
+          // Who names a page wants it now, also when it was seen or waits behind others.
+          frontier.seen.delete(url);
+          frontier.queue = frontier.queue.filter((u) => u !== url);
+          add(url);
+          if (frontier.queue.at(-1) === url) {
+            named = frontier.queue.pop()!;
+            countOpened(frontier, named);
+          }
+        }
+        for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && !l.baseUnknown && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
         while (pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
-          const url = nextOf(frontier);
+          const url: string | undefined = named ?? nextOf(frontier);
+          named = undefined;
           if (!url) break;
           try {
             const response = await goTo(page, url, { waitUntil: "domcontentloaded", timeout: 8000 });
             // Only the route changed, so nothing was loaded and the page draws itself again.
             if (!response) await new Promise((r) => setTimeout(r, 300));
             await this.settle(session.name);
+            const section = sectionOf(url);
+            const at = withoutAnchor(new URL(page.url()));
+            const outside = /^https?:/.test(at.href) ? this.policy.scope.check({ url: at, classified: classify({ method: "GET", url: at, headers: {}, body: Buffer.alloc(0) }, this.config.reads) }) : undefined;
+            frontier.left.set(section, (frontier.left.get(section) ?? 0) + (outside ? 1 : -1));
+            if (outside) {
+              notOpened.push({ url, why: this.policy.isTarget(at) ? `it leads to ${at.pathname}: ${outside.why}` : `it leads to ${at.origin}, which is not in the scope` });
+              continue;
+            }
+            // Another address may have led here, and this one need not be opened again. It counts once, however many lead to it.
+            if (at.href !== url && (!frontier.seen.has(at.href) || frontier.queue.includes(at.href))) countOpened(frontier, at.href);
+            frontier.seen.add(at.href);
+            frontier.queue = frontier.queue.filter((u) => u !== at.href);
             this.sawPage(page.url(), session.name);
             pages.push({ url: page.url(), status: response?.status() ?? 0, title: await page.title() });
             for (const frame of page.frames()) if (/^https?:/.test(frame.url())) for (const link of readHtml(await frame.content(), frame.url()).links) add(link);
@@ -569,7 +626,8 @@ export class Constructor {
         session.readOnly = false;
       }
       const requests = [...new Set(this.recorder.recent.filter((r) => r.state === session.name && r.at >= since && !r.isPage).map((r) => r.line))];
-      return { pages, waiting: waitingOf(frontier).length, notOpened, requests };
+      const waiting = waitingOf(frontier);
+      return { pages, waiting: waiting.length, fresh: waiting.filter((w) => !frontier.opened.has(w.path) && !frontier.opened.has(w.end) && !isLeaving(frontier, w.url)).length, notOpened, requests };
     });
   }
 
@@ -578,11 +636,17 @@ export class Constructor {
   /** Reads all scripts and traffic for leads. Resolves with undefined when it takes longer than a client waits. */
   async analyze(state: string): Promise<Analysis | undefined> {
     const runtime = this.runtime(state);
+    // One that took longer than the call that began it. To begin another would go on for ever.
+    const { unread } = this;
+    this.unread = undefined;
+    if (unread instanceof Error) throw unread;
+    if (unread) return unread;
     this.analysis ??= this.runAnalysis(runtime)
       .then(
-        (a) => (this.lastAnalysis = a),
+        (a) => (this.lastAnalysis = this.unread = a),
         (err: Error) => {
           this.lastAnalysis = { error: err.message };
+          this.unread = err;
           throw err;
         },
       )
@@ -593,11 +657,19 @@ export class Constructor {
     const running = this.analysis;
     running.catch(() => {});
     let timer!: NodeJS.Timeout;
-    return Promise.race([running, new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), ANSWER_WITHIN)))]).finally(() => clearTimeout(timer));
+    return Promise.race([running, new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), ANSWER_WITHIN)))]).finally(() => {
+      clearTimeout(timer);
+      if (!this.analysis) this.unread = undefined;
+    });
   }
 
   get analyzing() {
     return Boolean(this.analysis);
+  }
+
+  /** An analysis has ended and nobody was told what it found. */
+  get hasAnalysis() {
+    return Boolean(this.unread);
   }
 
   private async runAnalysis(runtime: Runtime): Promise<Analysis> {

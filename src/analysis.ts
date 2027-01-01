@@ -5,11 +5,13 @@ import { csrfFacts, type CsrfFacts } from "./csrf.js";
 import { extractScripts, scriptKey, type Call, type Extracted, type Position } from "./js/index.js";
 import { originalPosition, parseSourceMap } from "./js/sourcemap.js";
 import { isChosen, pageTemplate, pattern, routeBaseOf, shortest, type Leads, type NewLead } from "./leads.js";
-import { typeOf, type Exchange } from "./recorder.js";
+import { locationOf, typeOf, type Exchange } from "./recorder.js";
 import { chosenIn, withChosen } from "./dispatch.js";
 import { inlineScripts, readResponse } from "./responses.js";
 
 const ROUTE = "client-side route";
+/** More titles than an application has that sends the same page for every address. */
+const MANY_PAGES = 10;
 /** The note of a page that a script sends the browser to. */
 const OPENED = "opened by a script";
 
@@ -38,6 +40,16 @@ export interface Analysis {
 
 /** What a request was, for leads. */
 export function factsOf(e: Exchange, reads?: readonly ReadConfig[]) {
+  const known = reads?.length ? undefined : read.get(e);
+  if (known) return known;
+  const facts = classified(e, reads);
+  if (!reads?.length) read.set(e, facts);
+  return facts;
+}
+/** A recorded exchange does not change, and every lead asks about all of them. */
+const read = new WeakMap<Exchange, ReturnType<typeof classified>>();
+
+function classified(e: Exchange, reads?: readonly ReadConfig[]) {
   const headers = Object.fromEntries(e.requestHeaders.map((h) => [h.name.toLowerCase(), h.value]));
   return classify({ method: e.method, url: new URL(e.url), headers, body: e.requestBody ?? Buffer.alloc(0) }, reads);
 }
@@ -141,7 +153,11 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const p of found.paths) add({ kind: "path", url: origin + p.path, states: statesOf([p.at]), from: [{ how: "script", where: where(p.at) }] });
   // The scripts do not say whether a route follows the host or a `#`. The addresses that pages had do.
   const routeBase = shortest([input.routeBase, leads.routeBase(origin)]) ?? origin;
-  if (routeBase !== origin)
+  // Where the server makes the pages, some of them are small applications with routes of their own, and each begins somewhere else.
+  const html = exchanges.filter((e) => e.method === "GET" && e.response?.status === 200 && /html/i.test(typeOf(e)) && e.url.startsWith(`${origin}/`));
+  const titles = new Set(html.map((e) => /<title[^>]*>([^<]*)/i.exec(e.response!.body?.toString("utf8") ?? "")?.[1]));
+  const served = titles.size > MANY_PAGES ? [...new Set(html.map((e) => e.url.split(/[?#]/)[0]!))] : undefined;
+  if (routeBase !== origin && !served)
     for (const l of leads.all) {
       if (l.note !== ROUTE || !l.url.startsWith(`${origin}/`)) continue;
       const before = routeBaseOf(l.url);
@@ -150,18 +166,25 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
       const moved = routeBase + l.url.slice((before ?? origin).length);
       if (moved !== l.url) leads.rebase(l.id, moved, ROUTE);
     }
-  for (const r of found.routes) add({ kind: "page", method: "GET", url: routeBase + r.path.replace(/:(\w+)[?*+]?(\([^)]*\))?/g, "{$1}"), states: statesOf([r.at]), from: [{ how: "script", where: where(r.at) }], note: ROUTE });
+  for (const r of found.routes) {
+    const path = r.path.replace(/:(\w+)[?*+]?(\([^)]*\))?/g, "{$1}");
+    // Without a name in it, such a route fits every address.
+    if (served && !/[A-Za-z]/.test(path.replace(/\{[^}]*\}/g, ""))) continue;
+    const re = pattern({ url: origin + path });
+    const isHere = !served || served.some((u) => re.test(u));
+    add({ kind: "page", method: "GET", ...(isHere ? { url: (served ? origin : routeBase) + path } : { url: path, baseUnknown: true as const }), states: statesOf([r.at]), from: [{ how: "script", where: where(r.at) }], note: ROUTE });
+  }
   const graphqlUrl = real.find((e) => factsOf(e).operations.length)?.url.split("?")[0] ?? `${origin}/graphql`;
   for (const o of found.operations) for (const field of o.fields.slice(0, 20)) add({ kind: "operation", method: "POST", url: graphqlUrl, operation: field, states: statesOf([o.at]), from: [{ how: "script", where: where(o.at) }], note: `${o.type}${o.name ? ` ${o.name}` : ""}` });
 
   // What the application answered.
-  const read = new Set<string>();
+  const answers = new Set<string>();
   for (const e of exchanges) {
     if (!e.response?.body?.length || !isTarget(new URL(e.url)) || e.response.status >= 400) continue;
     const text = e.response.body.toString("utf8");
     const once = `${e.url} ${text.length} ${text.slice(0, 200)}`;
-    if (read.has(once)) continue;
-    read.add(once);
+    if (answers.has(once)) continue;
+    answers.add(once);
     for (const { how, ...lead } of readResponse(e.url, typeOf(e), text, isTarget)) add({ ...lead, states: e.state ? [e.state] : [], from: [{ how, where: `${e.method} ${new URL(e.url).pathname}` }] });
   }
 
@@ -179,7 +202,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const e of exchanges) {
     if (!e.response) continue;
     const facts = factsOf(e);
-    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen });
+    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen, location: locationOf(e) });
   }
   const ours = exchanges.filter((e) => isTarget(new URL(e.url)));
 

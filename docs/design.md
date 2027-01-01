@@ -770,6 +770,20 @@ The count of plain requests comes from a text search, so it leaves out what only
 
 ### 2027-01-01
 
+From a trial on a large application with many projects (GitLab 19.7.0, 1352 actions of pages, 1553 REST operations, 357 GraphQL fields):
+
+| Change | Reason |
+| --- | --- |
+| `analyze` keeps a result that nobody was there to read, and the next call returns it | Each of seven calls took too long and began anew, so the agent never saw a result |
+| What an exchange says is worked out once, and the reader of scripts has more room for new objects | 2781 exchanges and 364 scripts took 44 seconds, and now take 25 |
+| `crawl` prefers pages whose path ends like none so far | The pages of each project and branch came again. As an administrator 60 pages had 34 kinds, and now 55 pages have 48 |
+| `crawl` opens the page named as `start` first, and says how many waiting links are unlike any page so far | It went on with other pages, and "1000 links waiting" did not say whether to go on |
+| Sections whose links lead out of the scope come last, and a redirect says where it leads | The help pages redirect to another site |
+| A path such as `/api/:version/projects/:id` has parameters | The traffic could not confirm it, and 89 such leads doubled a request |
+| Where the server makes many pages, a route of a script is a lead with an unknown beginning | 25 routes of other pages were put below `/shop/web/-/boards#` |
+
+An agent with the version before these changes sent 240 of the 1352 actions, 71 of the 1553 REST operations and 35 of the 357 GraphQL fields in 225 turns. Leads named 139, 23 and 186 more.
+
 From a trial on an application with one address for its operations (Zabbix 8.0.1, 422 actions and 25 older pages):
 
 | Change | Reason |

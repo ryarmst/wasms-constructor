@@ -46,6 +46,8 @@ export interface Seen {
   operations: string[];
   /** See `Classified`. */
   chosen?: string[];
+  /** Where a redirect leads. */
+  location?: string | undefined;
 }
 
 const gaps = (s: string) => s.replace(/\{[^}]*\}/g, "{}");
@@ -64,8 +66,10 @@ export function pattern(lead: Pick<Lead, "url" | "baseUnknown">): RegExp {
 
 /** Whether a request chooses what a lead does, such as `?action=orders`. A form may send it in its body. */
 export function isChosen(lead: Pick<Lead, "url">, url: URL, chosen: readonly string[] = []): boolean {
+  const asked = chosenBy(lead.url);
+  if (!asked.length) return true;
   const own = chosenIn(url.searchParams);
-  return chosenBy(lead.url).every((c) => own.includes(c) || chosen.includes(c));
+  return asked.every((c) => own.includes(c) || chosen.includes(c));
 }
 
 /** `/orders/1042/lines` and `/orders/7/lines` are one kind of page. */
@@ -165,10 +169,9 @@ export class Leads {
       if (l.kind === "operation") return seen.operations.includes(l.operation ?? "");
       if (l.kind === "fields") return false;
       if (l.method && l.method !== seen.method) return false;
-      if (!isChosen(l, url, seen.chosen)) return false;
       let re = this.patterns.get(l.id);
       if (!re) this.patterns.set(l.id, (re = pattern(l)));
-      return re.test(l.baseUnknown ? pathname : origin + pathname + route);
+      return re.test((l.baseUnknown ? "" : origin) + pathname + route) && isChosen(l, url, seen.chosen);
     });
   }
 
@@ -184,7 +187,7 @@ export class Leads {
       // Single-page applications answer every unknown path with their HTML page.
       if (good && (isPage || !/^text\/html/i.test(seen.type))) this.settle(lead.id, "confirmed", `exchange ${seen.id}`, `${seen.status} for ${seen.state}`);
       else {
-        const note = `answered ${seen.status}${/^text\/html/i.test(seen.type) ? " with HTML" : ""} to ${seen.state}`;
+        const note = `answered ${seen.status}${seen.location ? `, which leads to ${seen.location.split(/[?#]/)[0]!.slice(0, 200)},` : /^text\/html/i.test(seen.type) ? " with HTML" : ""} to ${seen.state}`;
         if (lead.note !== note || lead.status !== "open") this.settle(lead.id, "open", undefined, note);
       }
     }

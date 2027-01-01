@@ -323,8 +323,8 @@ The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is t
 
 | Tool | Does |
 | --- | --- |
-| `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. |
-| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. |
+| `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. The same page of another project or branch waits behind pages that are new, and links that lead out of the scope come last. |
+| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. If it takes longer than 40 seconds, the next call returns the result. |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
 
 Some applications have one address for everything and a parameter that chooses, such as `/index.php?action=order.edit`. Each fixed value of such a parameter is a lead of its own. The names that count are in `src/dispatch.ts`, for example `action`, `page`, `do` and `cmd`. Rules with `operation` see the values of `action`, `act`, `do`, `op`, `operation`, `cmd`, `command`, `task` and `method`.

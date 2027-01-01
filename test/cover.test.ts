@@ -74,7 +74,7 @@ afterAll(async () => {
 describe("the tools", () => {
   it("crawls links without changing anything, and goes on where it stopped", async () => {
     const first = await call("crawl", { state: "Anonymous", pages: 2, start: "/shop" });
-    expect(first).toMatch(/^2 pages opened, \d links waiting. Call crawl again/);
+    expect(first).toMatch(/^2 pages opened, \d links waiting, \d of them unlike any page so far. Call crawl again/);
     expect(first).toContain("/logout: keep sessions alive");
     expect(first).toMatch(/\/items\/delete\/3: reads that look like actions/);
     expect(await call("crawl", { state: "Anonymous" })).toMatch(/0 links waiting/);
@@ -199,6 +199,28 @@ describe("leads", () => {
     expect(urls()).toEqual(["http://a/#/other", "http://long.test/no/such#/orders", "http://long.test/no/such#/users"]);
     await read("http://long.test/#");
     expect(urls()).toEqual(["http://a/#/other", "http://long.test/#/orders", "http://long.test/no/such#/users"]);
+  });
+
+  it("puts the routes of a script below `#` only where one page is the whole application", async () => {
+    const source = `import { createRouter, createWebHashHistory } from "vue-router"; createRouter({ history: createWebHashHistory(), routes: [{ path: "/issues/:iid", component: A }, { path: "/:id", component: B }, { path: "/new", component: C }] });`;
+    const page = (path: string, title: string): Exchange => ({ id: path, state: "Alice", by: "page", how: "crawl", started: 0, method: "GET", url: `http://a${path}`, requestHeaders: [], response: { status: 200, statusText: "", headers: [{ name: "content-type", value: HTML }], body: Buffer.from(`<title>${title}</title>`), ended: 1 } });
+    const routes = async (titles: number) => {
+      const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
+      const exchanges = [page("/new", "New"), ...Array.from({ length: 12 }, (_, i) => page(`/p/page-${i}`, `Page ${i % titles}`))];
+      await analyze({ scripts: [{ url: "http://a/m.js", source, states: ["Alice"] }], exchanges, origin: "http://a", isTarget: (u) => u.host === "a", leads, routeBase: "http://a/app#" });
+      return leads.all.filter((l) => l.note === "client-side route" || l.note?.startsWith("200")).map((l) => `${l.baseUnknown ? "..." : ""}${l.url}`).sort();
+    };
+    expect(await routes(1)).toEqual(["http://a/app#/issues/{iid}", "http://a/app#/new", "http://a/app#/{id}"]);
+    // Each of many pages has routes of its own, and nothing says behind which address these begin. `/{id}` could be anything.
+    expect(await routes(12)).toEqual([".../issues/{iid}", "http://a/new"]);
+  });
+
+  it("confirms a route whose beginning is not known when a page shows it behind `#`", () => {
+    const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
+    const add = (url: string) => leads.add({ kind: "page", method: "GET", url, baseUnknown: true, note: "client-side route", from: [{ how: "script", where: "a.js" }] }).lead.id;
+    const [issue, board] = [add("/issues/{iid}"), add("/board")];
+    leads.opened("http://a/shop/web/-/boards#/issues/42?tab=1", "Alice");
+    expect([leads.get(issue!).status, leads.get(board!).status]).toEqual(["confirmed", "open"]);
   });
 
   it("tells operations at one address apart", () => {

@@ -255,6 +255,12 @@ export class Recorder {
   }
 }
 
+/** Where a redirect leads. */
+export const locationOf = (e: Exchange): string | undefined => {
+  const to = e.response!.status >= 300 && e.response!.status < 400 ? e.response!.headers.find((h) => h.name.toLowerCase() === "location")?.value : undefined;
+  return to && URL.canParse(to, e.url) ? new URL(to, e.url).href : undefined;
+};
+
 /** Exchanges in files of at most `most` bytes, since a program can read only so much as one text. */
 function inParts(exchanges: Exchange[], most: number): Exchange[][] {
   const parts: Exchange[][] = [[]];
