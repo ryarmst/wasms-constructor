@@ -29,6 +29,10 @@ export class StaticCache {
 
   constructor(private readonly most = 64 * 1024 * 1024) {}
 
+  get count() {
+    return this.kept.size;
+  }
+
   /** Undefined when the answer depends on more than the address. */
   key(url: URL, headers: Headers): string | undefined {
     if (headers.range) return undefined;

@@ -6,7 +6,6 @@ import type { Locator, Page } from "playwright";
 import * as z from "zod";
 import type { Analysis } from "./analysis.js";
 import type { Approval } from "./approvals.js";
-import { goTo } from "./browser.js";
 import type { Constructor } from "./constructor.js";
 import type { Lead } from "./leads.js";
 import { currentCall } from "./state.js";
@@ -178,7 +177,7 @@ export function createServer(c: Constructor): McpServer {
 
   tool("browser_navigate", "Opens an address in the State's page and returns a snapshot of it.", z.object({ state, url: z.string().describe("An address, or a path on the first target.") }), (a) => {
     const url = c.pageUrl(a.url);
-    return inPage(a.state, "browser_navigate", (p) => goTo(p, url, { waitUntil: "domcontentloaded", timeout: 20_000 }), true);
+    return inPage(a.state, "browser_navigate", c.navigate(a.state, url), true);
   });
   tool("browser_back", "Goes back one page and returns a snapshot.", z.object({ state }), (a) => inPage(a.state, "browser_back", (p) => p.goBack({ waitUntil: "domcontentloaded" }), true));
   tool("browser_snapshot", "The State's page as text, with a reference for each element.", z.object({ state }), (a) => inPage(a.state, "browser_snapshot", async () => {}, true), readOnly);

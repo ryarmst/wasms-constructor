@@ -51,9 +51,10 @@ interface StackTrace {
  * Opens an address. For an error without a body Chrome shows a page of its own, a moment after the navigation has failed.
  * Playwright's headless shell does not. A navigation that starts before that is lost, and so is each one after it. So this
  * waits for that page, up to `patience` ms, and opens an address again when the page of an earlier error came in between.
+ * Not once `left` says that nobody waits for it any more: it would take the place of the page that came after it.
  */
-export async function goTo(page: Page, url: string, options: Parameters<Page["goto"]>[1] = {}, patience = 3000) {
-  for (let left = 3; ; left--) {
+export async function goTo(page: Page, url: string, options: Parameters<Page["goto"]>[1] = {}, patience = 3000, left = () => false) {
+  for (let tries = 3; ; tries--) {
     let shown = () => {};
     const errorPage = new Promise<void>((done) => (shown = done));
     // An event, since the address does not tell the page of this error from that of the last one.
@@ -65,7 +66,7 @@ export async function goTo(page: Page, url: string, options: Parameters<Page["go
       const { message } = err as Error;
       // A download and an answer without content are aborted, and leave the page as it was.
       if (/net::ERR_(?!ABORTED)/.test(message)) await Promise.race([errorPage, new Promise((done) => setTimeout(done, patience))]);
-      if (!left || !/interrupted by another navigation to "chrome-error:/.test(message)) throw err;
+      if (!tries || left() || !/interrupted by another navigation to "chrome-error:/.test(message)) throw err;
       await new Promise((done) => setTimeout(done, 200));
     } finally {
       page.off("framenavigated", onNavigated);

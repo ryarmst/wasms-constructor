@@ -257,8 +257,12 @@ describe("in a run", () => {
     const app = await testServer({ "/many": [200, "text/html", files.map((f) => `<script async src="${f}"></script>`).join("")], ...Object.fromEntries(files.map((f) => [f, [200, "text/javascript", "1"]])) });
     const c = await started(config(app, "limits: { all: { perSecond: 4 } }"));
     try {
-      await c.inPage("Anonymous", "test", async (p) => void (await p.goto(`${app.origin}/many`, { waitUntil: "commit" })));
-      await c.inPage("Anonymous", "test", async (p) => void (await p.goto(`${app.origin}/blank`, { waitUntil: "load" })));
+      // Within one step, since a step waits for the files that a limit holds back.
+      await c.inPage("Anonymous", "test", async (p) => {
+        await p.goto(`${app.origin}/many`, { waitUntil: "commit" });
+        await until(() => app.hits.some((h) => h.url.startsWith("/f")));
+        await p.goto(`${app.origin}/blank`, { waitUntil: "load" });
+      });
       await new Promise((r) => setTimeout(r, 1500));
       const before = app.hits.length;
       await new Promise((r) => setTimeout(r, 1500));
@@ -305,5 +309,53 @@ describe("the captures folder", () => {
     const { folder } = new Recorder(join(mkdtempSync(join(tmpdir(), "wc-captures-")), "run"));
     expect(existsSync(join(folder, "captures"))).toBe(true);
     expect(statSync(join(folder, "captures")).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe("a page with more scripts than a second has room for", () => {
+  const LIMITS = 'limits: { hosts: { "*": { perSecond: 1 } } }';
+  /** The last script to run adds a link, as an application that draws itself does. */
+  const pageWith = async (count: number, attribute: string) => {
+    const hits: string[] = [];
+    const server = createServer((q, r) => {
+      hits.push(q.url!);
+      if (q.url!.endsWith(".js")) return void r.writeHead(200, { "content-type": "text/javascript" }).end(`window.n = (window.n || 0) + 1; if (n === ${count}) { const a = document.createElement("a"); a.href = "/late"; a.textContent = "late"; document.body.append(a); }`);
+      const scripts = q.url === "/" ? Array.from({ length: count }, (_, i) => `<script ${attribute} src="/${i}.js"></script>`) : [];
+      r.writeHead(200, { "content-type": "text/html" }).end(`<head><title>Slow</title>${scripts.join("")}</head><body><a href="/first">first</a></body>`);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const scripts = () => new Set(hits.filter((h) => h.endsWith(".js"))).size;
+    return { origin, scripts, config: parseConfig(`name: test\nscope: { targets: [{ origin: "${origin}" }] }\n${RULES}\nstates: [{ name: A }]\n${LIMITS}`), close: () => server.close() };
+  };
+
+  it.each(["defer", "async"])("is waited for by a crawl, with scripts marked %s", async (attribute) => {
+    const site = await pageWith(10, attribute);
+    const c = await started(site.config);
+    try {
+      const r = await c.crawl("A", 10);
+      expect(r.pages.map((p) => [p.url, p.status])).toEqual(["/", "/first", "/late"].map((p) => [`${site.origin}${p}`, 200]));
+      expect([r.notOpened, r.waiting, site.scripts()]).toEqual([[], 0, 10]);
+    } finally {
+      await c.stop();
+      site.close();
+    }
+  });
+
+  it("is opened again by the next crawl when one call is too short, without asking for its scripts twice", async () => {
+    const site = await pageWith(12, "defer");
+    const c = await started(site.config, {}, { crawlFor: 12_000 });
+    try {
+      const first = await c.crawl("A", 10);
+      expect(first).toMatchObject({ pages: [], waiting: 1, fresh: 1, notOpened: [{ url: `${site.origin}/`, why: expect.stringMatching(/^still loading, because \d+ of its requests wait for the limits/) }] });
+      const before = site.scripts();
+      expect(before).toBeGreaterThan(4);
+      const second = await c.crawl("A", 1);
+      expect(second.pages).toMatchObject([{ url: `${site.origin}/`, status: 200 }]);
+      expect([second.waiting, site.scripts()]).toEqual([2, 12]);
+    } finally {
+      await c.stop();
+      site.close();
+    }
   });
 });
