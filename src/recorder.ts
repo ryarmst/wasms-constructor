@@ -96,7 +96,8 @@ export class Recorder {
   constructor(readonly folder: string) {
     for (const dir of [folder, join(folder, "scripts")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     // The folder is kept over a restart, so numbering goes on from the last file.
-    this.saves = Math.max(0, ...readdirSync(folder).map((f) => Number(/^(\d+)-.*\.har$/.exec(f)?.[1] ?? 0)));
+    this.saves = Math.max(0, ...readdirSync(folder).map((f) => Number(/^(\d+)-.*\.har$/.exec(f)?.[1] ?? 0)));    // From the start, so that `wasms mcp --captures` can be started before anything is recorded. Captures of an earlier start are in it again.
+    shareCaptures(folder);
   }
 
   log(type: string, data: Record<string, unknown>) {

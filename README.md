@@ -333,7 +333,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
 | `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, how writes are protected against forged requests, keys (shortened), other hosts, and places that were not worked out |
 | `log.jsonl` | Tool calls, requests, refusals, approvals, changes by the operator, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
-| `captures/` | The HAR files and their context again, and nothing else. It is the folder for `wasms mcp --captures`, which must not read the rest of the run folder. |
+| `captures/` | The HAR files and their context again, and nothing else. It exists from the start of a run, so `wasms mcp` can be started before anything is recorded. It is the folder for `wasms mcp --captures`, which must not read the rest of the run folder. |
 | `agent/` | Sockets and the agent's token, for the container |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
 
