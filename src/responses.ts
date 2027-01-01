@@ -2,6 +2,7 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { parse as parseYaml } from "yaml";
 import { effectiveMethod } from "./classify.js";
+import { chosenIn, withChosen } from "./dispatch.js";
 import { generalise, pageTemplate, withoutAnchor, type NewLead } from "./leads.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
@@ -13,9 +14,14 @@ const STATIC = /\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|m
 export interface Links {
   /** Addresses that a click would open. */
   links: string[];
-  forms: Array<{ method: "GET" | "POST"; url: string; fields: string[]; asks?: string }>;
+  /** `chosen` has the fixed values of fields such as `action`, and one for each button that has its own. */
+  forms: Array<{ method: "GET" | "POST"; url: string; fields: string[]; asks?: string; chosen: string[] }>;
   /** What sends another request than its address says, by a script of the page. */
   actions: Array<{ method: string; url: string; fields: string[]; asks?: string }>;
+  /** Scripts that stand in the page, and those in attributes such as `onclick`. */
+  scripts: string[];
+  /** Addresses in attributes such as `data-url`, for a script to use. */
+  named: string[];
 }
 
 /** Attributes with which libraries give a link a method: Rails and those after it, Turbo, Unpoly. */
@@ -24,7 +30,7 @@ const LINK_METHOD = ["data-method", "data-turbo-method", "up-method"];
 const HTMX = /^(?:data-)?hx-(get|post|put|patch|delete)$/;
 
 export function readHtml(html: string, base: string): Links {
-  const out: Links = { links: [], forms: [], actions: [] };
+  const out: Links = { links: [], forms: [], actions: [], scripts: [], named: [] };
   const attribute = (e: Element, name: string) => e.attrs.find((a) => a.name === name)?.value;
   const resolve = (href: string | undefined) => {
     try {
@@ -64,12 +70,18 @@ export function readHtml(html: string, base: string): Links {
       if (tagName === "base" && attribute(node, "href")) base = resolve(attribute(node, "href")) ?? base;
       const sends = action(node);
       if (sends) out.actions.push(sends);
+      for (const a of node.attrs) if (/^data-/.test(a.name) && /^[\w./~-]+\?\S+$/.test(a.value)) out.named.push(resolve(a.value) ?? "");
+      if (tagName === "script" && !attribute(node, "src") && /^$|module|(java|ecma)script/i.test(attribute(node, "type") ?? "")) out.scripts.push(node.childNodes.map((c) => ("value" in c ? c.value : "")).join(""));
+      for (const a of node.attrs) if ((/^on[a-z]+$/.test(a.name) || (a.name === "href" && /^javascript:/i.test(a.value))) && a.value.includes("(")) out.scripts.push(a.value.replace(/^javascript:/i, ""));
       // A link that htmx loads into the page is a page of its own as well.
       if ((!sends || sends.method === "GET") && (tagName === "a" || tagName === "area") && attribute(node, "href")) out.links.push(resolve(attribute(node, "href")) ?? "");
       if ((tagName === "iframe" || tagName === "frame") && attribute(node, "src")) out.links.push(resolve(attribute(node, "src")) ?? "");
-      if (tagName === "form") out.forms.push((form = { method: /^post$/i.test(attribute(node, "method") ?? "") ? "POST" : "GET", url: resolve(attribute(node, "action")) ?? base, fields: [] }));
+      if (tagName === "form") out.forms.push((form = { method: /^post$/i.test(attribute(node, "method") ?? "") ? "POST" : "GET", url: resolve(attribute(node, "action")) ?? base, fields: [], chosen: [] }));
       if (form && /^(input|select|textarea|button)$/.test(tagName) && attribute(node, "name")) {
-        form.fields.push(attribute(node, "name")!);
+        const name = attribute(node, "name")!;
+        const type = attribute(node, "type") ?? (tagName === "button" ? "submit" : "text");
+        form.fields.push(name);
+        if (/^(hidden|submit)$/i.test(type)) form.chosen.push(...chosenIn([[name, attribute(node, "value") ?? ""]]));
         if (attribute(node, "name") === "_method" && form.method === "POST") form.asks = (attribute(node, "value") ?? "").toUpperCase();
       }
     }
@@ -82,7 +94,7 @@ export function readHtml(html: string, base: string): Links {
 
 const page = (url: string, how: Found["how"]): Found => {
   const u = new URL(url);
-  return { kind: "page", method: "GET", url: pageTemplate(u), example: url, query: [...new Set(u.searchParams.keys())], how };
+  return { kind: "page", method: "GET", url: withChosen(pageTemplate(u), chosenIn(u.searchParams)), example: url, query: [...new Set(u.searchParams.keys())], how };
 };
 
 interface OpenApi {
@@ -133,6 +145,34 @@ function jsonPaths(value: unknown, base: string): string[] {
   return found;
 }
 
+const HTML = /<(form|a|button|input|script|div|table|ul|span)\b[^>]*>/i;
+
+/** HTML and scripts that stand in JSON, as applications answer that build their dialogs on the server. */
+function inJson(value: unknown): { html: string[]; scripts: string[] } {
+  const out = { html: [] as string[], scripts: [] as string[] };
+  const stack: Array<[string, unknown]> = [["", value]];
+  while (stack.length && out.html.length + out.scripts.length < 200) {
+    const [name, v] = stack.pop()!;
+    if (typeof v === "string") {
+      if (HTML.test(v)) out.html.push(v);
+      else if (/script|(^|[_-])js$/i.test(name) && v.includes("(")) out.scripts.push(v);
+    } else if (v && typeof v === "object") stack.push(...Object.entries(v).map(([k, x]): [string, unknown] => [Array.isArray(v) ? name : k, x]));
+  }
+  return out;
+}
+
+/** The scripts that an answer holds itself. Those with an address of their own are not among them. */
+export function inlineScripts(url: string, type: string, text: string): string[] {
+  if (/html/i.test(type)) return readHtml(text, url).scripts;
+  if (!/json/i.test(type) || text.length > 10_000_000 || !/<|script/i.test(text)) return [];
+  try {
+    const { html, scripts } = inJson(JSON.parse(text));
+    return [...scripts, ...html.flatMap((h) => readHtml(h, url).scripts)];
+  } catch {
+    return [];
+  }
+}
+
 export function readResponse(url: string, type: string, text: string, isTarget: (url: URL) => boolean): Found[] {
   const inScope = (href: string) => {
     try {
@@ -144,16 +184,18 @@ export function readResponse(url: string, type: string, text: string, isTarget: 
   };
   const { pathname, origin } = new URL(url);
   if (/html/i.test(type)) {
-    const { links, forms, actions } = readHtml(text, url);
-    const request = (f: Links["actions"][number]): Found => {
+    const { links, forms, actions, named } = readHtml(text, url);
+    const request = (f: Links["actions"][number], chosen?: string): Found => {
       const u = new URL(f.url);
       const method = effectiveMethod({ methods: [f.method, f.asks ?? ""] });
       const inAddress = [...new Set(u.searchParams.keys())];
-      return { kind: "request", method, ...(method === f.method ? {} : { sentAs: "POST" as const }), url: `${u.origin}${generalise(u.pathname)}`, ...(method === "GET" ? { query: [...inAddress, ...f.fields] } : { query: inAddress, body: f.fields }), how: "response" };
+      return { kind: "request", method, ...(method === f.method ? {} : { sentAs: "POST" as const }), url: withChosen(`${u.origin}${generalise(u.pathname)}`, [...new Set([...chosenIn(u.searchParams), ...(chosen ? [chosen] : [])])].sort()), ...(method === "GET" ? { query: [...inAddress, ...f.fields] } : { query: inAddress, body: f.fields }), how: "response" };
     };
     return [
       ...links.filter(inScope).map((l) => page(l, "response")),
-      ...forms.filter((f) => inScope(f.url)).map(request),
+      // Only where the address says what it is for. What a script does with it is not known.
+      ...[...new Set(named)].filter((l) => l && inScope(l) && chosenIn(new URL(l).searchParams).length).map((l): Found => ({ kind: "path", url: withChosen(pageTemplate(new URL(l)), chosenIn(new URL(l).searchParams)), example: l, how: "response" })),
+      ...forms.filter((f) => inScope(f.url)).flatMap((f) => (f.chosen.length ? f.chosen.map((c) => request(f, c)) : [request(f)])),
       // One address shows how the parameters are filled in.
       ...actions.filter((a) => inScope(a.url)).map((a): Found => ({ ...request(a), example: a.url })),
     ];
@@ -178,8 +220,9 @@ export function readResponse(url: string, type: string, text: string, isTarget: 
   const doc = value as OpenApi & { openapi?: unknown; swagger?: unknown; data?: { __schema?: object } };
   if ((doc.openapi || doc.swagger) && doc.paths) return openApi(doc, url).filter((f) => inScope(f.url.replace(/[{}]/g, "")));
   if (doc.data?.__schema) return introspection(doc.data.__schema, url);
-  return jsonPaths(value, url).filter(inScope).map((h) => {
+  const paths = jsonPaths(value, url).filter(inScope).map((h): Found => {
     const u = new URL(h);
     return { kind: "path", url: `${u.origin}${generalise(u.pathname)}`, example: h, how: "response" };
   });
+  return [...paths, ...inJson(value).html.flatMap((h) => readResponse(url, "text/html", h, isTarget))];
 }

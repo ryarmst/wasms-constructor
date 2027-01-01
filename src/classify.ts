@@ -1,5 +1,6 @@
 // What a request does, as far as its method and body show it.
 import { createHash } from "node:crypto";
+import type { ReadConfig } from "./config.js";
 import { pathForms } from "./rules.js";
 import { Kind, parse as parseGraphQL, visit, type SelectionSetNode } from "graphql";
 
@@ -19,6 +20,8 @@ export interface Classified {
   kinds: ReadonlySet<RequestKind>;
   /** GraphQL operations, SOAP operations and JSON-RPC methods. */
   operations: string[];
+  /** Values of parameters such as `action`, with which applications choose between operations at one address. */
+  actions: string[];
   /** The request's own method and the ones it asks the server to use instead. */
   methods: string[];
   /** Normalised names of every member, form field, argument and element. See normaliseField. */
@@ -27,9 +30,14 @@ export interface Classified {
   opaque?: string;
   /** It opens a WebSocket. What is asked for follows in its messages. */
   handshake?: true;
+  /** The engagement says that it only reads. Its method says otherwise. */
+  declared?: true;
   /** It looks like one that ends a session: by its address, its method, or the name of what it asks for. */
   signsOut?: true;
 }
+
+/** Everything by which a request says what it asks for. */
+export const namesOf = ({ operations, actions }: Pick<Classified, "operations" | "actions">): string[] => [...new Set([...operations, ...actions])];
 
 /** The method that the server acts on. Frameworks let a form, which can only send POST, ask for another one. */
 export function effectiveMethod({ methods: [own = "", ...asked] }: Pick<Classified, "methods">): string {
@@ -38,9 +46,9 @@ export function effectiveMethod({ methods: [own = "", ...asked] }: Pick<Classifi
 
 const DELETES = "delete|destroy|remove|purge|erase|wipe";
 const NOT_PAST = "(?!(?:d|s|r|rs)(?![A-Za-z]))";
-const DELETE_WORD = new RegExp(`(?<![A-Za-z])(?:${DELETES})${NOT_PAST}`, "i");
+const DELETE_WORD = new RegExp(`(?<![A-Za-z])(?:mass|bulk|multi|batch|group)?(?:${DELETES})${NOT_PAST}`, "i");
 const DELETE_HUMP = new RegExp(`(?<=[a-z0-9])(?:${DELETES.replace(/\b\w/g, (c) => c.toUpperCase())})${NOT_PAST}`);
-/** `/posts/3/destroy`, `bulkDelete`, `delete_account.php`. Not `/deleted` or `/removals`. */
+/** `/posts/3/destroy`, `bulkDelete`, `host.massdelete`, `delete_account.php`. Not `/deleted` or `/removals`. */
 const namesDeletion = (name: string) => DELETE_WORD.test(name) || DELETE_HUMP.test(name);
 /** A name that ends a session, such as /logout, /auth/sign-off or /userLogOut. Not /catalog-out. */
 export const SIGN_OUT = /((?<![A-Za-z])([Ll]og|[Ss]ign|LOG|SIGN)|(?<=[a-z])(Log|Sign))[-_]?([Oo]ut|[Oo]ff|OUT|OFF)(?![a-z])/;
@@ -67,6 +75,8 @@ export const normaliseField = (name: string) => name.toLowerCase().replace(/[_\-
 
 const MAX_DEPTH = 40;
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
+/** The methods of WebDAV that their standards define as safe (RFC 4918, 3253 and 5323). They come with a body. */
+const DAV_READS = new Set(["PROPFIND", "REPORT", "SEARCH"]);
 const OVERRIDES = ["x-http-method-override", "x-http-method", "x-method-override"];
 /** Normalised names under which clients send the id of an operation that the server has stored. */
 const STORED = new Set(["id", "documentid", "docid", "documenthash", "queryid", "queryhash"]);
@@ -316,7 +326,15 @@ function readBody(reader: Reader, body: Buffer, contentType: string, graphqlPath
 function ofMethod(method: string): RequestKind {
   const m = method.trim().toUpperCase();
   if (m === "DELETE") return "destructive";
-  return SAFE.has(m) ? "read" : "write";
+  return SAFE.has(m) || DAV_READS.has(m) ? "read" : "write";
+}
+
+/** Whether the engagement says that a request only reads. What deletes, signs out or cannot be read stays what it is. */
+function isDeclared(reads: readonly ReadConfig[], { kinds, signsOut }: Classified, reader: Reader, path: string): boolean {
+  if (!reads.length || signsOut || reader.methods.length || kinds.size !== 1 || !kinds.has("write")) return false;
+  const names = [...reader.operations, ...reader.actions];
+  const { permitted } = pathForms(path);
+  return reads.some((r) => permitted.every((p) => new RegExp(r.path, "i").test(p)) && (r.operation === undefined || (names.length > 0 && names.every((n) => new RegExp(r.operation!, "i").test(n)))));
 }
 
 function result(reader: Reader, kinds: Set<RequestKind>, method: string, path = ""): Classified {
@@ -326,10 +344,11 @@ function result(reader: Reader, kinds: Set<RequestKind>, method: string, path = 
   if (kinds.has("write") && [...paths, ...names].some(namesDeletion)) kinds.add("destructive");
   if (reader.opaque) kinds.add("opaque");
   if (kinds.size > 1) kinds.delete("read");
-  return { kinds, operations: [...new Set(reader.operations)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, names) ? { signsOut: true as const } : {}), ...(reader.opaque ? { opaque: reader.opaque } : {}) };
+  return { kinds, operations: [...new Set(reader.operations)], actions: [...new Set(reader.actions)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, names) ? { signsOut: true as const } : {}), ...(reader.opaque ? { opaque: reader.opaque } : {}) };
 }
 
-export function classify(request: RequestFacts): Classified {
+/** `reads` are the requests that the engagement calls reads. */
+export function classify(request: RequestFacts, reads: readonly ReadConfig[] = []): Classified {
   const reader = new Reader();
   const graphqlPath = GRAPHQL_PATH.test(request.url.pathname);
   for (const [name, value] of request.url.searchParams) {
@@ -359,7 +378,9 @@ export function classify(request: RequestFacts): Classified {
   const action = one(request.headers.soapaction) || (/;\s*action="?([^";]+)/i.exec(one(request.headers["content-type"]))?.[1] ?? "");
   const named = action.replace(/["'\s]/g, "").split(/[/#:]/).at(-1);
   if (named) reader.operations.push(named);
-  return { ...result(reader, kinds, method, request.url.pathname), ...(one(request.headers.upgrade).toLowerCase() === "websocket" ? { handshake: true as const } : {}) };
+  const found = result(reader, kinds, method, request.url.pathname);
+  if (isDeclared(reads, found, reader, request.url.pathname)) return { ...found, kinds: new Set(["read"]), declared: true };
+  return { ...found, ...(one(request.headers.upgrade).toLowerCase() === "websocket" ? { handshake: true as const } : {}) };
 }
 
 /** One message a client sends over a WebSocket. */

@@ -76,6 +76,13 @@ describe("methods and operations", () => {
   ])("%s", (_name, path, sent, why) => expect(verdict(scope, `https://x.example${path}`, sent)).toBe(why));
 });
 
+it("holds an exclusion by operation also for requests that the engagement calls reads", () => {
+  const scope = new Scope(scoped(`${X}, exclude: [{ path: "^/rpc$", operation: "^card[.]", reason: bank }]`));
+  const url = new URL("https://x.example/rpc");
+  const why = (body: string) => scope.check({ url, classified: classify({ method: "POST", url, headers: { "content-type": "application/json" }, body: Buffer.from(body) }, [{ path: "^/rpc$" }]) })?.why;
+  expect([why('{"jsonrpc":"2.0","method":"host.get"}'), why('{"jsonrpc":"2.0","method":"card.get"}'), why('{"m":"card.get"}')]).toEqual([undefined, "bank", "bank"]);
+});
+
 describe("exclusions of a model", () => {
   const model = (exclusions: Exclusion[]) => new Scope(scoped(X), exclusions);
 

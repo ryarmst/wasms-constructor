@@ -177,6 +177,20 @@ it("stops at the limits", async () => {
   }
 });
 
+it("does not count what the engagement calls a read as a write", async () => {
+  const limited = await started(config(app, 'limits: { writes: 1 }\nreads: [{ path: "^/api/limited$", operation: "\\\\.get$" }]'));
+  try {
+    const go = async (name: string) => {
+      const r = await limited.send({ state: "Anonymous", method: "POST", url: "/api/limited", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: name, id: 1 }) });
+      return "refused" in r ? r.refused : r.status;
+    };
+    expect([await go("host.get"), await go("host.update"), await go("host.update"), await go("host.get")]).toEqual([200, 200, "limit of 1 writes reached", 200]);
+    expect(limited.checkRules("POST", "/api/limited", { "content-type": "application/json" }, '{"jsonrpc":"2.0","method":"host.get"}')).toMatchObject({ action: "allow", rule: "reads", kinds: ["read"] });
+  } finally {
+    await limited.stop();
+  }
+});
+
 it("keeps sessions and tokens over a restart", async () => {
   const again = await started(config(app, "", STATES), SECRETS, {}, c.folder);
   try {

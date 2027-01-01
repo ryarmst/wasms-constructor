@@ -1,4 +1,5 @@
 // Works out what an expression can be, across functions and modules, without running anything.
+import { chooses } from "../dispatch.js";
 import { children, isClass, isFunction, keyName, lookup, walk, type Binding, type Module, type Node } from "./ast.js";
 
 /** Which arguments a function was called with, for each function on the way to an expression. */
@@ -18,6 +19,8 @@ export type Text = Part[];
 const NONE: Env = new Map();
 const MAX_DEPTH = 24;
 const MAX_TEXTS = 8;
+/** A `switch` can choose between many operations. */
+const MAX_CHOSEN = 40;
 const last = <T>(list: T[]) => list[list.length - 1];
 
 export class OutOfTime extends Error {}
@@ -38,6 +41,8 @@ export class Resolver {
   private readonly sites = new Map<Node, CallSite[]>();
   /** Methods by name, for calls on an object that could not be followed. */
   private readonly methods = new Map<string, Node[]>();
+  /** Methods by class and name, such as "overlay.load", for calls on a variable that is named after its class. */
+  private readonly classMethods = new Map<string, Node[]>();
   /** Classes that a build turned into functions: `createClass(API, [{ key: "request", value: function }])`. */
   private readonly oldClasses = new Map<Node, Map<string, Node>>();
   private readonly oldMembers = new Map<Node, Node>();
@@ -59,6 +64,9 @@ export class Resolver {
         this.findEnum(node);
       }
       if (node.type === "ObjectExpression" || node.type === "ArrayExpression") this.findPacked(node);
+      // `Overlay.prototype.load = function () {}`
+      if (node.type === "AssignmentExpression" && isFunction(node.right) && node.left.type === "MemberExpression" && node.left.object.type === "MemberExpression" && keyName(node.left.object) === "prototype") this.addMethod(node.left.object.object.name, keyName(node.left), node.right);
+      if (node.type === "MethodDefinition" && isFunction(node.value)) this.addMethod((node.parent?.parent?.id ?? node.parent?.parent?.parent?.id)?.name, keyName(node), node.value);
       if (node.type === "Property" || node.type === "MethodDefinition" || node.type === "PropertyDefinition") {
         const name = keyName(node);
         if (name && isFunction(node.value)) this.methods.set(name, [...(this.methods.get(name) ?? []), node.value]);
@@ -117,6 +125,12 @@ export class Resolver {
     }
   }
 
+  private addMethod(owner: string | undefined, name: string | undefined, fn: Node) {
+    if (!owner || !name) return;
+    const key = `${owner.toLowerCase()}.${name}`;
+    this.classMethods.set(key, [...(this.classMethods.get(key) ?? []), fn]);
+  }
+
   /** The functions that a call runs. */
   private callee(call: Node): Ref[] {
     const refs = this.follow(call.callee, NONE).flatMap((r) => (isClass(r.node) ? this.constructorOf(r) : [r])).filter((r) => isFunction(r.node));
@@ -125,6 +139,12 @@ export class Resolver {
     while (c.type === "SequenceExpression" || c.type === "ChainExpression") c = c.type === "ChainExpression" ? c.expression : last(c.expressions);
     if (c.type !== "MemberExpression") return [];
     const name = keyName(c);
+    const object = (c.object.type === "Identifier" ? c.object.name : keyName(c.object))?.replace(/^[_#$]+/, "").toLowerCase();
+    // Some applications begin the names of their classes with a C.
+    for (const owner of name && object?.length > 3 ? [object, `c${object}`] : []) {
+      const own = this.classMethods.get(`${owner}.${name}`) ?? [];
+      if (own.length === 1) return [{ node: own[0], env: NONE }];
+    }
     if (!name || name.length < 3 || COMMON.has(name)) return [];
     const same = this.methods.get(name) ?? [];
     return same.length === 1 ? [{ node: same[0], env: NONE }] : [];
@@ -209,6 +229,9 @@ export class Resolver {
       case "ThisExpression": {
         for (let n = node.parent; n; n = n.parent) {
           if (isClass(n)) return [{ node: n, env }];
+          // `Overlay.prototype.load = function () { this.x() }`
+          const to = n.type === "FunctionExpression" && n.parent?.type === "AssignmentExpression" ? n.parent.left : undefined;
+          if (to?.type === "MemberExpression" && to.object.type === "MemberExpression" && keyName(to.object) === "prototype") return [{ node: { type: "Prototype", name: to.object.object.name, scope: node.scope, module: node.module, start: node.start, end: node.end }, env }];
           if (n.type === "FunctionExpression" && n.parent?.type === "Property" && n.parent.parent?.type === "ObjectExpression") return [{ node: this.oldMembers.get(n.parent.parent) ?? n.parent.parent, env }];
         }
         return here;
@@ -291,6 +314,7 @@ export class Resolver {
     const old = this.oldClasses.get(node);
     if (old) return old.has(name) ? [{ node: old.get(name), env }] : (this.assignedToThis(node).get(name) ?? []).flatMap(go);
     if (node.type === "CallExpression") return (this.enumMembers(node)?.get(name) ?? []).flatMap(go);
+    if (node.type === "Prototype") return (this.classMethods.get(`${String(node.name).toLowerCase()}.${name}`) ?? []).map((n) => ({ node: n, env }));
     if (node.type === "Program") return this.exported(node.module, name, depth);
     if (this.packedFunctions.has(node)) return this.packedExport(node, name, depth);
     return [];
@@ -413,6 +437,8 @@ export class Resolver {
       case "NewExpression":
         if (node.callee.name === "URL") return node.arguments[1] ? resolveUrls(go(node.arguments[0]), go(node.arguments[1])) : go(node.arguments[0]);
         if (node.callee.name === "Request") return go(node.arguments[0]);
+        if (node.callee.name === "URLSearchParams") return this.queryOf(node.arguments[0], env, depth);
+        if (isAddress(node) && node.arguments[0]) return go(node.arguments[0]);
         break;
       case "CallExpression": {
         const { callee, arguments: args } = node;
@@ -424,7 +450,7 @@ export class Resolver {
         }
         if (callee.type === "MemberExpression") {
           if (name === "concat") return join([go(callee.object), ...args.map((a: Node) => go(a))]);
-          if (/^(toString|trim|toLocaleLowerCase|valueOf|href)$/.test(name)) return go(callee.object);
+          if (/^(toString|trim|toLocaleLowerCase|valueOf|href)$/.test(name) || (/^get(Url|URL|Href)$/.test(name) && !args.length && this.isAddressOf(callee.object))) return go(callee.object);
           if (name === "toUpperCase" || name === "toLowerCase") return go(callee.object).map((t) => t.map((p) => (typeof p === "string" ? (name === "toUpperCase" ? p.toUpperCase() : p.toLowerCase()) : p)));
           if (name === "replace" && args[0]?.type === "Literal" && typeof args[0].value === "string") return join([go(callee.object).map((t) => t.flatMap((p) => (typeof p === "string" && p.includes(args[0].value) ? [p.slice(0, p.indexOf(args[0].value)), { name: args[0].value.replace(/\W/g, "") || "value" }, p.slice(p.indexOf(args[0].value) + args[0].value.length)] : [p])))]);
           if (name === "replace") return go(callee.object);
@@ -434,25 +460,84 @@ export class Resolver {
             if (array?.node.type === "ArrayExpression" && by !== undefined) return join(array.node.elements.filter(Boolean).flatMap((e: Node, i: number) => [...(i ? [[[by]]] : []), this.texts(e.type === "SpreadElement" ? e.argument : e, array.env, depth + 1)]));
           }
         }
+        // `$.param({ ... })`, `qs.stringify({ ... })`, and helpers of the application that are named for it.
+        if (args.length === 1 && (QUERY_HELPER.test(name ?? "") || (name === "stringify" && /^(qs|querystring)$/i.test(callee.object.name ?? "")) || (name === "param" && /^(\$|jQuery)$/.test(callee.object?.name ?? "")))) return this.queryOf(args[0], env, depth);
         break;
       }
       case "MemberExpression":
+        if (keyName(node) === "href" && this.isAddressOf(node.object)) return go(node.object);
         // The page's own origin.
         if (/^(origin|protocol|host|hostname|port|pathname|href)$/.test(keyName(node) ?? "") && /(^|\.)location$/.test(nameOfPath(node.object))) return [[""]];
         break;
     }
     // `path = root + "/" + path` would otherwise repeat itself.
     const binding = node.type === "Identifier" ? lookup(node.scope, node.name) : undefined;
+    if (binding?.param && !binding.param.path.length) {
+      // The caller's object, with what was added to it there and here.
+      const given = env.get(binding.param.fn);
+      const arg = given?.args[binding.param.index];
+      if (arg?.type === "Identifier" && lookup(arg.scope, arg.name)?.defs.some(isAddress)) return this.withParams(this.texts(arg, given!.env ?? env, depth + 1), binding.params, env, depth);
+    }
     if (binding && !binding.param) {
       if (this.active.has(binding)) return gap(node);
       this.active.add(binding);
       try {
+        // An object for an address keeps what its methods add to it.
+        const made = binding.defs.filter(isAddress);
+        if (made.length) return this.withParams(made.slice(0, 4).flatMap((d) => go(d)), binding.params, env, depth);
         return this.textsOf(node, env, depth, gap);
       } finally {
         this.active.delete(binding);
       }
     }
     return this.textsOf(node, env, depth, gap);
+  }
+
+  /** The addresses that an object for one can stand for, with what was added to it, or that a helper makes of an object. */
+  built(node: Node): Text[] {
+    return this.isAddressOf(node) || node.type === "CallExpression" ? this.texts(node, NONE) : [];
+  }
+
+  private isAddressOf(node: Node): boolean {
+    if (isAddress(node)) return true;
+    const binding = node.type === "Identifier" ? lookup(node.scope, node.name) : undefined;
+    // A function that is given one. Who calls it says which.
+    return Boolean(binding && (binding.param || binding.defs.some(isAddress)));
+  }
+
+  /** The parameters of an object as `a=1&b={b}`. */
+  private queryOf(node: Node, env: Env, depth: number): Text[] {
+    if (!node) return [[""]];
+    const pairs: Binding["params"] = [];
+    let at = env;
+    for (const r of this.follow(node, env, depth + 1)) {
+      if (r.param) return [[{ name: nameOf(r.node), param: r.param }]];
+      if (r.node.type === "Literal" || r.node.type === "TemplateLiteral") return this.texts(r.node, r.env, depth + 1);
+      if (r.node.type !== "ObjectExpression") continue;
+      at = r.env;
+      for (const p of r.node.properties) if (p.type === "Property" && !p.computed) pairs.push({ name: { type: "Literal", value: keyName(p) }, value: p.value });
+    }
+    const own = node.type === "Identifier" ? lookup(node.scope, node.name) : undefined;
+    for (const [name, values] of own?.props ?? []) for (const value of values) pairs.push({ name: { type: "Literal", value: name }, value });
+    return pairs.length ? this.withParams([[]], pairs, at, depth).slice(0, MAX_CHOSEN) : [[{ name: "" }]];
+  }
+
+  /** Adds parameters to addresses. One that chooses an operation gives an address for each of its values. */
+  private withParams(addresses: Text[], params: Binding["params"], env: Env, depth: number): Text[] {
+    const isQuery = addresses.length === 1 && !addresses[0]!.length;
+    const all = new Map<string, Text[]>();
+    for (const { name, value } of params) {
+      const key = this.fixed(name, env, depth);
+      if (key) all.set(key, [...(all.get(key) ?? []), ...this.texts(value, env, depth + 1)]);
+    }
+    let out = addresses;
+    for (const [key, values] of all) {
+      const known = [...new Map(values.filter((v) => v.every((p) => typeof p === "string")).map((v) => [v.join(""), v])).values()];
+      const some = chooses(key) ? [...known, ...values.filter((v) => v.some((p) => typeof p !== "string" && p.param)).slice(0, 1)] : [];
+      const each: Text[] = some.length ? some : [[{ name: key.replace(/\W/g, "") }]];
+      out = out.flatMap((a) => each.map((v): Text => [...a, a.length ? (isQuery || a.some((p) => typeof p === "string" && p.includes("?")) ? "&" : "?") : "", `${key}=`, ...v])).slice(0, MAX_CHOSEN);
+    }
+    return out;
   }
 
   private textsOf(node: Node, env: Env, depth: number, gap: (n: Node, param?: Node) => Text[]): Text[] {
@@ -484,6 +569,10 @@ export class Resolver {
     });
   }
 }
+
+/** `new URL(x)`, and the address classes that applications bring. */
+const isAddress = (node: Node): boolean => node?.type === "NewExpression" && /(^|[a-z_])(url|uri)$/i.test(node.callee.name ?? keyName(node.callee) ?? "") && node.callee.name !== "URLSearchParams";
+const QUERY_HELPER = /(to|build|make|encode|create|format)_?(url_?)?(search_?params|query(_?string)?|params)$|^(url_?encode_?data|serialize(_?params)?)$/i;
 
 const textOfParts = (t: Text) => t.some((p) => typeof p !== "string" || p);
 

@@ -1,6 +1,7 @@
 // Finds what scripts would request, and what they do in the browser. Works offline and never runs a script.
 import { parse as parseGraphQL } from "graphql";
-import { isFunction, keyName, load, lookup, ScriptError, walk, type Module, type Node } from "./ast.js";
+import { chooses, chosenIn, withChosen } from "../dispatch.js";
+import { ADDS_PARAM, isFunction, keyName, load, lookup, ScriptError, shareGlobals, walk, type Module, type Node } from "./ast.js";
 import { nameOf, OutOfTime, Resolver, type Env, type Ref, type Text } from "./resolve.js";
 
 export interface Script {
@@ -125,6 +126,7 @@ export function extract(scripts: Script[], within = 20_000): Extracted {
       }
   }
   try {
+    shareGlobals(modules);
     new Extraction(modules, out, deadline).run();
   } catch (err) {
     if (!(err instanceof OutOfTime || err instanceof RangeError)) throw err;
@@ -168,12 +170,14 @@ class Extraction {
   run() {
     const later: Node[] = [];
     const strings: Node[] = [];
+    const built: Node[] = [];
     for (const m of this.modules) {
       for (const n of walk(m.root)) {
         this.r.tick();
         if (n.type === "CallExpression" || n.type === "NewExpression") {
           if (!this.navigation(n) && !this.primitive(n)) later.push(n);
           this.browser(n);
+          if (this.choosesIn(n)) built.push(n);
         } else if (n.type === "AssignmentExpression") this.assignment(n);
         else if (n.type === "ImportExpression") this.script(n.source, n);
         else if (n.type === "ObjectExpression") this.object(n);
@@ -183,8 +187,14 @@ class Extraction {
     }
     // Client libraries come second, so that a call that was followed into its wrapper is not counted again.
     for (const n of later) if (!this.used.has(n) && !this.upload(n)) this.client(n);
-    for (const n of strings) this.string(n);
     this.out.calls = [...this.calls.values()];
+    for (const n of built) {
+      this.r.refuel(3000);
+      // `url.setArgument("action", "order.list")`, or `makeUrl({ action: "order.list" })`.
+      const object = n.callee.type === "MemberExpression" && ADDS_PARAM.test(keyName(n.callee) ?? "") ? n.callee.object : n;
+      for (const t of this.r.built(object.type === "MemberExpression" ? object.object : object)) this.choice(textOf(t), n);
+    }
+    for (const n of strings) this.string(n);
   }
 
   private at(node: Node): Position {
@@ -454,7 +464,9 @@ class Extraction {
       if (typeof p === "string" || !p.param) return;
       const before = text.slice(0, i).map((x) => (typeof x === "string" ? x : "{}")).join("");
       const after = text.slice(i + 1).map((x) => (typeof x === "string" ? x : "{}")).join("");
-      if (before.includes("?")) return;
+      // `${path}?${toQuery(given)}`: the callers say what it asks for.
+      if (/[^?]\?$/.test(before) && after === "") return void needed.push(p.param);
+      if (before.includes("?")) return /[?&][^=&]+=$/.test(before) && chooses(/([^?&=]+)=$/.exec(before)![1]!) ? void needed.push(p.param) : undefined;
       const hasPath = /\/[A-Za-z]/.test(before);
       const wholeSegment = before.endsWith("/") && (after === "" || /^[/?#]/.test(after));
       if (!hasPath || !wholeSegment) return void needed.push(p.param);
@@ -576,7 +588,9 @@ class Extraction {
       }
       const query = [...[...search.matchAll(/(?:^|&)([^=&{}]+)=/g)].map((m) => m[1]!), ...found.query];
       const base = /^\{[^}]*\}/.test(address);
-      const url = base ? address.replace(/^\{[^}]*\}\/?/, "/") : address;
+      // One address for many operations: each that is chosen by a fixed value is a request of its own.
+      const chosen = chosenIn([...search.matchAll(/(?:^|&)([^=&{}]+)=([^&]*)/g)].map((m): [string, string] => [m[1]!, m[2]!]));
+      const url = withChosen(base ? address.replace(/^\{[^}]*\}\/?/, "/") : address, chosen);
       const methods = found.kind === "http" ? found.methods.map((m) => textOf(m).toUpperCase()) : ["GET"];
       for (const m of methods.length ? methods : ["GET"]) {
         const method = HTTP.test(m) ? m : undefined;
@@ -725,6 +739,27 @@ class Extraction {
     return this.callParts;
   }
 
+  /** Whether a call gives a parameter that chooses an operation a fixed value. */
+  private choosesIn({ type, callee, arguments: args }: Node): boolean {
+    if (type !== "CallExpression") return false;
+    const fixed = (name: unknown, value: Node) => typeof name === "string" && chooses(name, value?.type === "Literal" ? String(value.value) : "") ;
+    const name = (callee.type === "MemberExpression" ? keyName(callee) : callee.name) ?? "";
+    if (args.length === 2 && ADDS_PARAM.test(name)) return fixed(args[0].value, args[1]);
+    return /(url|uri|href|link)$/i.test(name) && args[0]?.type === "ObjectExpression" && args[0].properties.some((p: Node) => p.type === "Property" && fixed(keyName(p), p.value));
+  }
+
+  /** An address that chooses an operation, when no request or page with it was found. */
+  private choice(text: string, at: Node) {
+    const [, address, search] = /^(?:\.?\/)?((?:[\w~-][\w.~-]*\/)*[\w~-][\w.~-]*)?\?([^\s#]+)/.exec(text) ?? [];
+    if (!address || !search) return;
+    for (const c of chosenIn(new URLSearchParams(search.replace(/&amp;/g, "&")))) {
+      const path = withChosen(`/${address}`, [c]);
+      const known = (url: string) => url.replace(/^https?:\/\/[^/]*/, "").replace(/^\/?/, "/") === path;
+      if (this.out.calls.some((x) => known(x.url)) || this.out.pages.some((x) => known(x.url))) continue;
+      if (this.once("paths", path) && this.out.paths.length < 1000) this.out.paths.push({ path, at: this.at(at) });
+    }
+  }
+
   private string(n: Node) {
     const text: string = n.type === "Literal" ? n.value : n.quasis.map((q: Node, i: number) => (q.value.cooked ?? "") + (i < n.expressions.length ? `{${nameOf(n.expressions[i])}}` : "")).join("");
     if (/^\s*(query|mutation|subscription|fragment|\{)[\s\w({]/.test(text.replace(/^(\s*#[^\n]*\n)+/, "")) && text.length < 100_000) {
@@ -746,6 +781,7 @@ class Extraction {
     const absolute = /^(?:https?|wss?):\/\/([a-z0-9.-]+\.[a-z]{2,}(?::\d+)?)(?:[/?#]|$)/i.exec(text);
     if (absolute && !DOCUMENTATION.test(absolute[1]!.split(":")[0]!) && this.once("hosts", absolute[1]!)) this.out.hosts.push({ host: absolute[1]!, at: this.at(n) });
     if (this.routed.has(n)) return;
+    if (text.includes("?")) this.choice(text, n);
     const path = text.split(/[?#]/)[0]!;
     if (!/^\/[A-Za-z_][\w.~-]*(\/(?:[\w.~:-]|\{\w*\})+)*\/?$/.test(path) || STATIC.test(path)) return;
     // One word is as likely a page or a regular expression as an API.

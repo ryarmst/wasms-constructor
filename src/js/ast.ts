@@ -12,6 +12,8 @@ export interface Binding {
   appended: Node[];
   /** Members assigned later: `api.list = ...`. */
   props: Map<string, Node[]>;
+  /** Parameters that calls add to it: `url.searchParams.set("page", x)`. */
+  params: Array<{ name: Node; value: Node }>;
   param?: { fn: Node; index: number; path: string[]; fallback?: Node };
   import?: { module: Module; from: string; name: string };
 }
@@ -24,13 +26,40 @@ export interface Scope {
 }
 
 export interface Module {
-  /** Where it was loaded from, without the query. */
+  /** Where it was loaded from, without the query. That of a script in a page is the page with `#script-1`. */
   url: string;
   source: string;
   root: Node;
   /** ES exports: a local name, a value, or a name in another module. */
   exports: Map<string, { node?: Node; from?: string; name?: string }>;
   stars: string[];
+  top: Scope;
+}
+
+/** An address as scripts are known by. */
+export const scriptKey = (url: string) => (/#script-\d+$/.test(url) ? url : url.split(/[?#]/)[0]!);
+
+/** Names that belong to the browser, whatever is assigned to them. */
+const BROWSERS = /^(location|document|window|self|top|parent|opener|name|status|event|history|navigator|fetch|XMLHttpRequest|on[a-z]+)$/;
+
+/**
+ * Lets scripts see what others declare outside of any function, as in a browser.
+ * An ES module declares nothing for others. The first of several with one name counts.
+ */
+export function shareGlobals(modules: Module[]) {
+  const names = new Map<string, Binding>();
+  for (const m of modules) {
+    if (m.root.body.some((n: Node) => /^(Import|Export)\w*Declaration$/.test(n.type))) continue;
+    for (const [name, b] of m.top.names) if (!names.has(name)) names.set(name, b);
+  }
+  // `window.api = ...` in any of them.
+  for (const m of modules) for (const n of walk(m.root)) {
+    if (n.type !== "AssignmentExpression" || n.operator !== "=") continue;
+    const { left } = n;
+    const own = left.type === "MemberExpression" && left.object.type === "Identifier" && /^(window|globalThis|self)$/.test(left.object.name) && !lookup(left.object.scope, left.object.name) ? keyName(left) : left.type === "Identifier" && !BROWSERS.test(left.name) && !lookup(left.scope, left.name) ? left.name : undefined;
+    if (own && !BROWSERS.test(own) && !names.has(own)) names.set(own, { ...newBinding(), defs: [n.right] });
+  }
+  for (const m of modules) m.top.parent = { fn: m.root, names, module: m };
 }
 
 export const isFunction = (n: Node) => n?.type === "FunctionExpression" || n?.type === "ArrowFunctionExpression" || n?.type === "FunctionDeclaration";
@@ -74,7 +103,7 @@ export function keyName(node: Node): string | undefined {
   return undefined;
 }
 
-const newBinding = (): Binding => ({ defs: [], appended: [], props: new Map() });
+const newBinding = (): Binding => ({ defs: [], appended: [], props: new Map(), params: [] });
 
 function declare(scope: Scope, name: string): Binding {
   let b = scope.names.get(name);
@@ -127,7 +156,8 @@ export function load(url: string, source: string): Module {
       throw new ScriptError(`does not parse: ${(err as Error).message.slice(0, 200)}`);
     }
   }
-  const module: Module = { url: url.split(/[?#]/)[0]!, source, root, exports: new Map(), stars: [] };
+  const module: Module = { url: scriptKey(url), source, root, exports: new Map(), stars: [], top: { fn: root, names: new Map(), module: undefined as unknown as Module } };
+  module.top.module = module;
   try {
     build(module);
   } catch (err) {
@@ -136,6 +166,9 @@ export function load(url: string, source: string): Module {
   }
   return module;
 }
+
+/** Methods of `URLSearchParams` and of the address classes that applications bring. */
+export const ADDS_PARAM = /^(set|append|(set|add)(Query|Url|Search)?(Argument|Arg|Param|Parameter|QueryParam))$/;
 
 function build(module: Module) {
   const visit = (node: Node, parent: Node, outer: Scope) => {
@@ -165,8 +198,7 @@ function build(module: Module) {
     }
     for (const child of below) visit(child, node, scope);
   };
-  const top: Scope = { fn: module.root, names: new Map(), module };
-  visit(module.root, undefined, top);
+  visit(module.root, undefined, module.top);
 
   // The scopes are complete now, so a name can be looked up before its declaration is reached.
   const scopes = new Set<Scope>();
@@ -184,6 +216,11 @@ function build(module: Module) {
         const name = keyName(left);
         if (b && name !== undefined) b.props.set(name, [...(b.props.get(name) ?? []), right]);
       }
+    }
+    if (node.type === "CallExpression" && node.arguments.length === 2 && node.callee.type === "MemberExpression" && ADDS_PARAM.test(keyName(node.callee) ?? "")) {
+      let { object } = node.callee;
+      if (object.type === "MemberExpression" && keyName(object) === "searchParams") object = object.object;
+      if (object.type === "Identifier") lookup(object.scope, object.name)?.params.push({ name: node.arguments[0], value: node.arguments[1] });
     }
     if (node.type === "ExportNamedDeclaration") {
       const from = node.source?.value;

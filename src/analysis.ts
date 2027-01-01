@@ -1,11 +1,12 @@
 // Turns scripts and recorded traffic into leads. Sends nothing.
 import { classify, effectiveMethod, normaliseField } from "./classify.js";
 import { csrfFacts, type CsrfFacts } from "./csrf.js";
-import { extractScripts, type Call, type Extracted, type Position } from "./js/index.js";
+import { extractScripts, scriptKey, type Call, type Extracted, type Position } from "./js/index.js";
 import { originalPosition, parseSourceMap } from "./js/sourcemap.js";
-import { pattern, routeBaseOf, shortest, type Leads, type NewLead } from "./leads.js";
+import { isChosen, pageTemplate, pattern, routeBaseOf, shortest, type Leads, type NewLead } from "./leads.js";
 import { typeOf, type Exchange } from "./recorder.js";
-import { readResponse } from "./responses.js";
+import { chosenIn, withChosen } from "./dispatch.js";
+import { inlineScripts, readResponse } from "./responses.js";
 
 const ROUTE = "client-side route";
 /** The note of a page that a script sends the browser to. */
@@ -40,17 +41,65 @@ export function factsOf(e: Exchange) {
   return classify({ method: e.method, url: new URL(e.url), headers, body: e.requestBody ?? Buffer.alloc(0) });
 }
 
+/** How much of them is read. */
+const IN_PAGES = { each: 2_000_000, number: 1500, all: 12_000_000 };
+
+/** The scripts that stand in pages, each once, although pages of one kind differ in ids and tokens. */
+function scriptsInPages(exchanges: Exchange[]): { scripts: KnownScript[]; skipped: Extracted["skipped"] } {
+  const found = new Map<string, KnownScript>();
+  const answers = new Map<string, KnownScript[]>();
+  const counts = new Map<string, number>();
+  const skipped: Extracted["skipped"] = [];
+  let size = 0;
+  for (const e of exchanges) {
+    if (!e.response?.body?.length || !/html|json/i.test(typeOf(e))) continue;
+    const text = e.response.body.toString("utf8");
+    // The same answer again only adds a State.
+    const before = answers.get(text);
+    const own: KnownScript[] = before ?? [];
+    if (!before) {
+      const u = new URL(e.url);
+      const page = withChosen(pageTemplate(u).split("#")[0]!, chosenIn([...u.searchParams, ...new URLSearchParams(/urlencoded/.test(e.requestHeaders.find((h) => /^content-type$/i.test(h.name))?.value ?? "") ? e.requestBody?.toString("utf8") : "")]));
+      for (const source of inlineScripts(e.url, typeOf(e), text)) {
+        const key = source.replace(/[0-9a-f]{16,}|\d+/gi, "0").trim();
+        const known = found.get(key);
+        if (known) {
+          own.push(known);
+          continue;
+        }
+        if (!key) continue;
+        const number = (counts.get(page) ?? 0) + 1;
+        const script = { url: `${page}#script-${number}`, source, states: [] };
+        if (source.length > IN_PAGES.each || found.size >= IN_PAGES.number || size + source.length > IN_PAGES.all) {
+          if (skipped.length < 20) skipped.push({ script: script.url, why: "the pages hold too many scripts" });
+          continue;
+        }
+        size += source.length;
+        counts.set(page, number);
+        found.set(key, script);
+        own.push(script);
+      }
+      answers.set(text, own);
+    }
+    for (const s of own) if (e.state && !s.states.includes(e.state)) s.states.push(e.state);
+  }
+  return { scripts: [...found.values()], skipped };
+}
+
 export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchange[]; origin: string; isTarget: (url: URL) => boolean; leads: Leads; within?: number; routeBase?: string | undefined }): Promise<Analysis> {
-  const { scripts, exchanges, origin, isTarget, leads } = input;
+  const { exchanges, origin, isTarget, leads } = input;
+  const inPages = scriptsInPages(exchanges.filter((e) => isTarget(new URL(e.url))));
+  const scripts = [...input.scripts, ...inPages.scripts];
   const found = await extractScripts(scripts.map(({ url, source }) => ({ url, source })), input.within);
-  const byUrl = new Map(scripts.map((s) => [s.url.split(/[?#]/)[0]!, s]));
+  const byUrl = new Map(scripts.map((s) => [scriptKey(s.url), s]));
   const maps = new Map<string, ReturnType<typeof parseSourceMap>>();
   const where = (at: Position): string => {
     const script = byUrl.get(at.script);
     if (script?.map && !maps.has(at.script)) maps.set(at.script, parseSourceMap(script.map));
     const map = maps.get(at.script);
     const original = map && originalPosition(map, at.line, at.column);
-    return `${new URL(at.script).pathname}:${at.line}:${at.column}${original ? ` (${original})` : ""}`;
+    const { pathname, search, hash } = new URL(at.script);
+    return `${pathname}${hash ? `${search} (${hash.slice(1).replace("-", " ")})` : ""}:${at.line}:${at.column}${original ? ` (${original})` : ""}`;
   };
   const statesOf = (at: Position[]) => [...new Set(at.flatMap((p) => byUrl.get(p.script)?.states ?? []))];
   let added = 0;
@@ -64,6 +113,8 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const call of found.calls) {
     let { url } = call;
     let baseUnknown = call.baseUnknown;
+    // A page names the one thing that it shows. In a script with its own address a number is meant as it is.
+    if (call.at.every((p) => p.script.includes("#script-"))) url = url.replace(/\/\d+(?=\/|\?|$)/g, "/{}");
     if (/^(https?|wss?):/.test(url)) {
       const host = /^\w+:\/\/([^/]*)/.exec(url)![1]!;
       if (!URL.canParse(`http://${host}`) || !isTarget(new URL(url.replace(/^ws/, "http").replace(/[{}]/g, "")))) {
@@ -117,7 +168,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const lead of leads.all) {
     if (lead.kind !== "request" || !(lead.body.length + lead.query.length)) continue;
     const re = pattern(lead);
-    const same = real.filter((e) => effectiveMethod(factsOf(e)) === lead.method && re.test(lead.baseUnknown ? new URL(e.url).pathname : e.url.split(/[?#]/)[0]!));
+    const same = real.filter((e) => effectiveMethod(factsOf(e)) === lead.method && isChosen(lead, new URL(e.url), factsOf(e).actions) && re.test(lead.baseUnknown ? new URL(e.url).pathname : e.url.split(/[?#]/)[0]!));
     if (!same.length) continue;
     const sent = new Set(same.flatMap((e) => [...factsOf(e).fields]));
     const missing = (names: string[]) => names.filter((n) => !sent.has(normaliseField(n.split(".").at(-1)!)));
@@ -127,7 +178,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const e of exchanges) {
     if (!e.response) continue;
     const facts = factsOf(e);
-    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations });
+    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations, actions: facts.actions });
   }
   const ours = exchanges.filter((e) => isTarget(new URL(e.url)));
 
@@ -139,14 +190,15 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
       storage: found.storage.map(({ area, key }) => ({ area, key })),
       messageListeners: found.listeners.map((l) => ({ originCheck: l.originCheck, location: where(l.at) })),
       sinks: found.sinks.map((s) => ({ type: s.type, ...(s.source ? { source: s.source } : {}), description: where(s.at) })),
-      bundles: scripts.map((s) => ({ url: s.url })),
+      bundles: input.scripts.map((s) => ({ url: s.url })),
     },
     secrets: found.secrets.map((s) => ({ type: s.type, shown: s.shown, where: where(s.at) })),
     hosts: [...hosts],
     csrf: csrfFacts(ours, (e) => !factsOf(e).kinds.has("read")),
     unresolved: found.unresolved.map((u) => ({ what: u.what, excerpt: u.excerpt, where: where(u.at) })),
-    skipped: found.skipped,
-    notLoaded: found.scripts.filter((s) => !byUrl.has(s.split(/[?#]/)[0]!)),
+    // What stands in an attribute is not always a script.
+    skipped: [...found.skipped.filter((s) => !(s.script.includes("#script-") && /parse/.test(s.why))), ...inPages.skipped],
+    notLoaded: found.scripts.filter((s) => !byUrl.has(scriptKey(s))),
   };
 }
 

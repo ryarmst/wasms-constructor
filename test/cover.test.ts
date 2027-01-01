@@ -184,6 +184,21 @@ describe("leads", () => {
     expect(urls()).toEqual(["http://a/#/other", "http://long.test/#/orders", "http://long.test/no/such#/users"]);
   });
 
+  it("tells operations at one address apart", () => {
+    const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
+    const add = (url: string, method = "POST") => leads.add({ kind: "request", method, url, from: [{ how: "script", where: "a.js" }] }).lead.id;
+    const ids = { edit: add("http://a/z.php?action=host.edit"), del: add("http://a/z.php?action=host.delete"), any: add("http://a/z.php?id=1") };
+    const status = () => Object.entries(ids).filter(([, id]) => leads.get(id).status === "confirmed").map(([name]) => name);
+    const seen = { id: "1", state: "Alice", method: "POST", status: 200, type: "application/json", operations: [] };
+    leads.observe({ ...seen, url: "http://a/z.php?action=host.edit&id=4" });
+    expect(status()).toEqual(["edit", "any"]);
+    // A form can name the operation in its body.
+    leads.observe({ ...seen, url: "http://a/z.php", actions: ["host.delete"] });
+    expect(status()).toEqual(["edit", "del", "any"]);
+    const html = '<form method="post" action="/z.php"><input type="hidden" name="action" value="user.update"><input name="action_note" value="x"></form><form method="post" action="/maps.php"><button name="action" value="map.export">E</button><button name="action" value="map.delete">D</button></form><a href="/z.php?action=user.list&page=2&sort=name">x</a><button data-url="/z.php?action=user.csv" data-other="a?b">x</button>';
+    expect(readResponse("http://a/", "text/html", html, () => true).map((l) => `${l.method} ${l.url}`)).toEqual(["GET http://a/z.php?action=user.list", "undefined http://a/z.php?action=user.csv", "POST http://a/z.php?action=user.update", "POST http://a/maps.php?action=map.export", "POST http://a/maps.php?action=map.delete"]);
+  });
+
   it("does not take the page of a single-page application for a confirmation", () => {
     const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
     const { lead } = leads.add({ kind: "request", method: "GET", url: "http://a/api/x", from: [{ how: "script", where: "a.js" }] });
@@ -194,6 +209,29 @@ describe("leads", () => {
     expect(leads.get(lead.id).status).toBe("open");
     leads.observe({ ...seen, status: 400, type: "application/json" });
     expect(leads.get(lead.id).status).toBe("confirmed");
+  });
+});
+
+describe("scripts that stand in pages", () => {
+  const answer = (url: string, type: string, body: string, state = "Alice", asked = "") => ({ id: url + state, state, by: "page", how: "page", started: 0, method: asked ? "POST" : "GET", url, requestHeaders: asked ? [{ name: "content-type", value: "application/x-www-form-urlencoded" }] : [], ...(asked ? { requestBody: Buffer.from(asked) } : {}), response: { status: 200, statusText: "OK", headers: [{ name: "content-type", value: type }], body: Buffer.from(body), ended: 1 } });
+
+  it("are read, also from attributes and from dialogs that come as JSON", async () => {
+    const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
+    const page = (id: number) => `<button onclick="return api('/stop/' + ${id}, 'POST')">x</button><script type="application/json">{"a":"(1)"}</script><script>const id = ${id}; function rename(n) { api('/rename', 'PUT', { n, token: '${"ab12".repeat(8)}${id}' }) }</script>`;
+    const result = await analyze({
+      origin: "http://a", isTarget: () => true, leads,
+      scripts: [{ url: "http://a/app.js", states: ["Alice"], source: "function api(path, method, data) { return fetch('/api' + path, { method, body: JSON.stringify(data) }) }" }],
+      exchanges: [
+        answer("http://a/item?id=1", "text/html", page(1)),
+        answer("http://a/item?id=2", "text/html", page(2), "Bob"),
+        answer("http://a/z.php", "application/json", JSON.stringify({ body: '<form method="post" action="/z.php"><input type="hidden" name="action" value="host.update"></form>', script_inline: "api('/hosts', 'POST', { name: 1 })" }), "Alice", "action=host.edit"),
+      ],
+    });
+    const found = Object.fromEntries(leads.all.map((l) => [`${l.method} ${l.url}`, l]));
+    expect(Object.keys(found).sort()).toEqual(["POST http://a/api/hosts", "POST http://a/api/stop/{}", "POST http://a/z.php?action=host.update", "PUT http://a/api/rename"]);
+    expect(found["PUT http://a/api/rename"]).toMatchObject({ states: ["Alice", "Bob"], body: ["n", "token"] });
+    expect(found["POST http://a/api/hosts"]!.from[0]!.where).toBe("/z.php?action=host.edit (script 1):1:1");
+    expect([result.client.bundles, result.skipped]).toEqual([[{ url: "http://a/app.js" }], []]);
   });
 });
 

@@ -31,10 +31,15 @@ const looksLikeAsset = (url: URL, method: string, destination: string) => method
 export const PAUSED = "the run is paused";
 export const outsideOf = (v: ScopeVerdict) => `${v.layer === "model" ? "excluded by the model" : "out of scope"}: ${v.why}`;
 
+/** What was going on when a page sent something without being asked to. */
+const OPENS = new Set(["page", "browser_navigate", "crawl"]);
+
 export class Policy {
   readonly refusals: Refusal[] = [];
   readonly refusedHosts = new Map<string, number>();
   /** `files` were sent and `cached` were not. Neither counts against a limit. */
+  /** Writes that pages send when they are only opened, by State, such as a question for news. */
+  private readonly routine = new Set<string>();
   readonly used = { total: 0, writes: 0, files: 0, cached: 0 };
   scope: Scope;
   /** The rules of this run. They begin as those of the configuration, which is never rewritten. */
@@ -201,17 +206,29 @@ export class Policy {
   }
 
   /**
+   * Whether a page repeats a write that it sends whenever it is open. The limit of writes counts it once.
+   * What follows a click is never learned here, so that pressing a button again counts again.
+   */
+  isRoutine(state: string, how: string, classified: Classified, like: () => string): boolean {
+    if (classified.kinds.size !== 1 || !classified.kinds.has("write") || classified.signsOut) return false;
+    const key = `${state} ${like()}`;
+    if (this.routine.has(key)) return true;
+    if (OPENS.has(how)) this.routine.add(key);
+    return false;
+  }
+
+  /**
    * Counts a request against the limits, and waits while one is full. Returns the limit that refuses it, if one does.
    * `held` is asked at the last moment, since what was true before the wait may have changed.
    * A page without its files shows nothing, so a file waits as long as it takes. So does what a sign-in host gets,
    * unless that host itself asks for a long wait: a person may be looking at the page.
    */
-  async spend(classified: Classified, held: () => string | undefined, url: URL, kind: "request" | "file" | "sign-in" = "request"): Promise<string | undefined> {
+  async spend(classified: Classified, held: () => string | undefined, url: URL, kind: "request" | "file" | "sign-in" = "request", isRoutine = false): Promise<string | undefined> {
     const { limits } = this.config;
     const host = bare(url.hostname);
     const budgets = this.budgetsOf(host, kind === "sign-in");
     const counts = kind === "request";
-    const writes = counts && !classified.kinds.has("read");
+    const writes = counts && !isRoutine && !classified.kinds.has("read");
     const windows = [...(counts ? this.recent : kind === "file" ? this.recentFiles : []), ...budgets.flatMap((b) => [...b.all, ...(kind === "file" ? b.files : [])])];
     const deadline = Date.now() + 20_000;
     /** The budgets whose files let this request go first. */

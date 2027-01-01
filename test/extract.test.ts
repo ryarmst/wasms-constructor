@@ -29,6 +29,14 @@ describe("requests", () => {
     ["Angular services with a host of \".\"", "var E = { host: '.' }; class S { http = p(H); host = E.host + '/api/cards'; add(c, n) { return this.http.post(`${this.host}/`, { cardNum: c, n }) } one(i) { return this.http.get(`${E.host}/rest/basket/${i}`) } }; class T { t = p(H); drop(i) { return this.t.delete(`${E.host}/api/cards/${i}`) } }", ["DELETE /api/cards/{}", "GET /rest/basket/{}", "POST /api/cards/ {cardNum,n}"]],
     ["a file or module that is only looked up", "locales.get('./en/US'); this.cache.get('./a/b'); seen.delete('./a')", []],
     ["form data", "const f = new FormData(); f.append('file', x); f.append('name', y); fetch('/api/up', { method: 'POST', body: f })", ["POST /api/up {file,name}"]],
+    ["one address for many operations", "fetch('/z.php?action=host.edit&id=' + i); fetch('/z.php?action=host.delete', { method: 'POST' }); fetch('/list?page=2&sort=a')", ["GET /list ?page,sort", "GET /z.php?action=host.edit ?action,id", "POST /z.php?action=host.delete ?action"]],
+    ["an address object", "function f(i) { const u = new URL('/z.php', location.href); u.searchParams.set('action', 'host.view'); u.searchParams.append('id', i); fetch(u); fetch(u.href); fetch(u.toString()) }", ["GET /z.php?action=host.view ?action,id"]],
+    ["an address class of the application", "function f(i) { const c = new Curl('z.php'); c.setArgument('action', 'host.enable'); c.setArgument('token', t); fetch(c.getUrl(), { method: 'POST', body: JSON.stringify({ i }) }) }", ["POST z.php?action=host.enable ?action,token {i}"]],
+    ["one that chooses between operations", "function f(k) { const c = new Curl('z.php'); switch (k) { case 1: c.setArgument('action', 'a.create'); break; default: c.setArgument('action', 'a.update') } $.ajax({ url: c.getUrl(), type: 'post', data: { n: 1 } }) }", ["POST z.php?action=a.create ?action {n}", "POST z.php?action=a.update ?action {n}"]],
+    ["a wrapper that gets the operation", "Overlay.prototype.load = function (action, options) { var url = new Curl('z.php'); url.setArgument('action', action); this.xhr = jQuery.ajax({ url: url.getUrl(), type: 'post', data: options }) }; function PopUp(action, parameters) { const overlay = find(); overlay.load(action, parameters) } PopUp('host.edit', { hostid: 1 }); PopUp('item.edit')", ["POST z.php?action=host.edit ?action {hostid}", "POST z.php?action=item.edit ?action"]],
+    ["an address object that a private method gets", "const view = new class { enable(i) { const c = new Curl('z.php'); c.setArgument('action', 'host.enable'); this.#post(i, c) } drop(i) { const c = new Curl('z.php'); c.setArgument('action', 'host.delete'); this.#post(i, c) } #post(ids, url) { return fetch(url.getUrl(), { method: 'POST', body: JSON.stringify({ ids }) }) } }", ["POST z.php?action=host.delete ?action {ids}", "POST z.php?action=host.enable ?action {ids}"]],
+    ["a method of an old class that is called on this", "News.prototype.ask = function (what, data) { return fetch('z.php?action=' + what, { method: 'POST', body: JSON.stringify(data) }) }; News.prototype.mute = function () { this.ask('news.mute', { on: 1 }) }; News.prototype.read = function (ids) { this.ask('news.read', { ids }) }", ["POST z.php?action=news.mute ?action {on}", "POST z.php?action=news.read ?action {ids}"]],
+    ["a helper that makes a query", "function toSearchParams(o) { return walk(o) } function zUrl(args, path = 'z.php') { return `${path}?${toSearchParams(args)}` } const u = zUrl({ action: 'host.massdelete', [TOKEN]: t, ids }); fetch(u, { method: 'POST' }); fetch('/q.php?' + $.param({ op: 'list', q })); fetch('/r.php?' + new URLSearchParams({ op: 'one' }))", ["GET /q.php?op=list ?op,q", "GET /r.php?op=one ?op", "POST z.php?action=host.massdelete ?action,ids"]],
   ])("%s", (_, source, expected) => {
     const got = calls(one(source));
     // The value of `this.base` depends on who made the object, which is followed only from the outside.
@@ -54,6 +62,17 @@ describe("requests", () => {
     }]); u = (e) => "static/js/" + e + "." + { 7: "ab12", 9: "cd34" }[e] + ".chunk.js"`);
     expect(calls(r)).toEqual(["GET /api/items", "POST /api/items {name}"]);
     expect(r.scripts).toEqual(["http://app.test/static/js/7.ab12.chunk.js", "http://app.test/static/js/9.cd34.chunk.js"]);
+  });
+
+  it("lets classic scripts use what another declares, and keeps the names of modules apart", () => {
+    const file = (name: string, source: string) => ({ url: `http://app.test/${name}`, source });
+    expect(calls(extract([file("a.js", "function send(p, b) { return fetch('/api' + p, { method: 'POST', body: JSON.stringify(b) }) } window.App = { drop: (i) => fetch('/api/drop/' + i, { method: 'DELETE' }) }"), file("page#script-1", "send('/orders', { sku: 1 }); App.drop(3)")]))).toEqual(["DELETE /api/drop/{}", "POST /api/orders {sku}"]);
+    expect(calls(extract([file("m.js", "export const send = (p) => fetch('/api' + p)"), file("page#script-1", "send('/orders')")]))).toEqual(["GET /api{}"]);
+  });
+
+  it("names operations that only an address in a menu or in data shows", () => {
+    const r = one("function menu(i) { let url = new Curl('z.php'); url.setArgument('action', 'item.list'); items.push({ url: url.getUrl() }); url = new Curl('z.php'); url.setArgument('action', 'graph.list'); items.push({ url: url.getUrl() }); link.href = makeUrl({ action: 'host.view' }) } function makeUrl(args) { return `z.php?${toSearchParams(args)}` } view.init({ enable_url: 'z.php?action=group.enable&token=1' }); fetch('/z.php?action=seen'); menu('/z.php?action=seen'); log('what?page=2')");
+    expect(r.paths.map((p) => p.path).sort()).toEqual(["/z.php?action=graph.list", "/z.php?action=group.enable", "/z.php?action=host.view", "/z.php?action=item.list"]);
   });
 
   it("shows the places it cannot work out", () => {

@@ -7,7 +7,8 @@ import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
-import { classify, effectiveMethod, SIGN_OUT } from "./classify.js";
+import { classify, effectiveMethod, namesOf, SIGN_OUT } from "./classify.js";
+import { chosenIn } from "./dispatch.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
 import { addToken, crlf, hasToken, pageToken } from "./csrf.js";
@@ -98,15 +99,12 @@ const ANSWER_WITHIN = 40_000;
 const PER_PATTERN = 3;
 /** Of one path, whatever its parameters. Sorting and filtering a list gives no end of addresses. */
 const PER_PATH = 8;
-/** Parameters that choose the page in applications with one address for all of them, such as index.php?action=orders. */
-const CHOOSES = /^(page|action|act|route|module|controller|view|do|op|option|task|section|tab|mode|cmd|r|m|c|a|p)$/i;
 const FETCH_SCRIPTS = 60;
 
 /** The two kinds of page that an address is one of. */
 function kindsOf(address: string): { path: string; full: string } {
   const url = new URL(address);
-  const chosen = [...url.searchParams].filter(([n, v]) => CHOOSES.test(n) && /^[A-Za-z][\w./-]*$/.test(v)).map(([n, v]) => `${n}=${v}`);
-  const path = `${pageTemplate(url)}?${chosen.sort()}`;
+  const path = `${pageTemplate(url)}?${chosenIn(url.searchParams)}`;
   return { path, full: `${path}&${[...url.searchParams.keys()].sort()}` };
 }
 
@@ -163,7 +161,7 @@ export class Constructor {
       const url = new URL(e.url);
       if (!this.policy.isTarget(url)) return;
       const facts = factsOf(e);
-      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations });
+      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations, actions: facts.actions });
       if (/html/i.test(typeOf(e)) && e.response!.body?.length) {
         const token = pageToken(e.response!.body.toString("utf8"));
         // Not with `runtime`, which refuses while the run is paused. What was under way still arrives then.
@@ -422,7 +420,7 @@ export class Constructor {
     const multipart = Object.entries(headers).find(([n]) => n.toLowerCase() === "content-type")?.[1];
     const boundary = /^multipart\/.*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(multipart ?? "");
     let body = request.body !== undefined && boundary ? crlf(request.body, boundary[1] ?? boundary[2]!) : request.body;
-    const facts = classify({ method: request.method, url, headers: Object.fromEntries(Object.entries(headers).map(([n, v]) => [n.toLowerCase(), v])), body: Buffer.from(body ?? "") });
+    const facts = classify({ method: request.method, url, headers: Object.fromEntries(Object.entries(headers).map(([n, v]) => [n.toLowerCase(), v])), body: Buffer.from(body ?? "") }, this.config.reads);
     const isRead = facts.kinds.has("read");
     return session.use(lead ? `send_request for lead ${lead.id}` : "send_request", async () => {
       const { context } = await this.browserOf(runtime);
@@ -471,14 +469,19 @@ export class Constructor {
   /** A 401 or 403 shows that a route exists only if a path that cannot exist gets another answer. */
   private async compareWithMadeUp(runtime: Runtime, lead: Lead, url: URL, status: number, headers: Record<string, string>): Promise<string> {
     const segments = url.pathname.split("/");
-    const template = lead.url.replace(/^https?:\/\/[^/]*/, "").split("/");
+    const [address = "", chosen] = lead.url.replace(/^https?:\/\/[^/]*/, "").split("?");
+    const template = address.split("/");
     // The last fixed part of the path. An unknown beginning makes the template shorter than the path.
     const fixed = template.findLastIndex((s) => s && !s.includes("{"));
     const at = fixed < 0 ? -1 : fixed + segments.length - template.length;
     if (at < 0) return "";
-    segments[at] = `no-such-${randomBytes(4).toString("hex")}`;
+    const madeUp = `no-such-${randomBytes(4).toString("hex")}`;
+    // Where a parameter chooses, every value of it has the same path.
+    const beside = new URL(url);
+    if (chosen) beside.searchParams.set(chosen.split("=")[0]!, madeUp);
+    else segments[at] = madeUp;
     runtime.session.how = `made-up path for lead ${lead.id}`;
-    const other = await this.fetchDirect(runtime, new URL(segments.join("/"), url).href, headers);
+    const other = await this.fetchDirect(runtime, chosen ? beside.href : new URL(segments.join("/"), url).href, headers);
     if ("refused" in other) return "";
     if (other.status === status) return `A made-up path beside it also gets ${status}, so this does not show that the route exists.`;
     this.leads.settle(lead.id, "confirmed", "a made-up path", `${status} for ${runtime.session.name}, and ${other.status} for a made-up path beside it`);
@@ -664,8 +667,8 @@ export class Constructor {
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {
     const url = new URL(target, this.origin);
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-    const classified = classify({ method, url, headers: lower, body: Buffer.from(body) });
-    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: classified.operations, signsOut: !!classified.signsOut };
+    const classified = classify({ method, url, headers: lower, body: Buffer.from(body) }, this.config.reads);
+    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: namesOf(classified), signsOut: !!classified.signsOut };
   }
 
   // ---- Signing in ----

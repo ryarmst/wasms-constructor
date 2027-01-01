@@ -35,6 +35,18 @@ A request that matches an `ask` rule waits up to 8 seconds for your decision whi
 
 "This request" means the same State, method, address, headers and body. Fields that change each time, such as a CSRF token, may differ, and the page names them. A request too large to show cannot be approved.
 
+### Say what only reads
+
+The rules go by the method of a request, so they take a `POST` for a write. GraphQL queries and the reading methods of WebDAV are known to be reads. Name others that an application has, and they pass as reads, do not count against the limit of writes, and work during a crawl:
+
+```yaml
+reads:
+  - { path: "^/api_jsonrpc\\.php$", operation: "\\.get$" } # JSON-RPC, SOAP, or a parameter such as action=
+  - { path: "^/message-bus/[^/]+/poll$" } # without an operation: every request to this path
+```
+
+A request with several operations is a read only if all of them match. One that names a deletion or a sign-out, asks for another method or cannot be read stays what it is.
+
 ### Turn protections off
 
 Three protections can be switched, each for itself or all together. All are on at first. On an isolated test system where nothing can be lost, turn them off, and the run needs nobody.
@@ -293,11 +305,13 @@ limits:
     api.example.com: { perSecond: 1, perMinute: 30 }
 ```
 
+A write that a page sends when it is only opened, such as a question for news every minute, counts once toward `writes` for each State. Every repetition still counts toward `total`. What follows a click counts each time.
+
 Files leave a quarter of each minute to other requests, and a request goes before the files that wait for the same second. Files still wait as long as they take, so pages load slowly: with 30 requests a minute, a page with 50 files needs about two minutes. The files of a page that was left are forgotten. A sign-in host counts only if `hosts` names it. Write a host without its port. One that is not in the scope is an error, unless `unlistedAssets` lets pages ask for others.
 
 A host that answers `429` gets nothing for as long as its `Retry-After` says, at most an hour. Without that header it is 10 seconds, and twice as long each time, up to 5 minutes. A `503` can be about one request, so without the header it takes three in a row. Requests that would wait longer than 20 seconds are refused, and files wait. This holds for sign-in hosts too. `status` and the page show it, and the log has it as `back-off`. `backOff: false` turns it off, for example to test a rate limit.
 
-The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
+The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last, or says with `public` that a script or style is the same for everyone. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
 
 ## Discover what the traffic does not show
 
@@ -306,8 +320,10 @@ The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is t
 | Tool | Does |
 | --- | --- |
 | `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. |
-| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded |
+| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
+
+Some applications have one address for everything and a parameter that chooses, such as `/index.php?action=order.edit`. Each fixed value of such a parameter is a lead of its own. The names that count are in `src/dispatch.ts`, for example `action`, `page`, `do` and `cmd`. Rules with `operation` see the values too.
 
 `analyze` also works on a recording from any tool, without sending anything:
 
@@ -323,7 +339,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 
 | File | Holds |
 | --- | --- |
-| `001-alice.har` | Traffic of one State since the last save, target hosts only, with the messages of WebSockets. Import the files of all States together with `wasms import har`. |
+| `001-alice.har` | Traffic of one State since the last save, target hosts only, with the messages of WebSockets. Import the files of all States together with `wasms import har`. What is longer than 64 MB goes on in a file with the next number. |
 | `001-alice.context.jsonl` | One line for each entry of the HAR file: State, who sent it, the tool that caused it, the hash of the scope, and the script position |
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
