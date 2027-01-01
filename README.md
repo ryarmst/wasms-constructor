@@ -206,7 +206,7 @@ What the container does not prevent:
 - What the agent sees goes to the model provider. A provider with tools of its own that fetch web pages is also a way to public addresses. Turn those tools off in your account if it lets you.
 - With `--work`, the agent can change programs and settings in that folder. Look at them before you run them outside.
 - It shares the kernel with your machine, as every container does.
-- The agent cannot open files of the run folder. Import captures with `wasms import har` outside. An agent that runs without the container can import them itself if its `wasms mcp` is started with `--captures <run folder>`.
+- The agent cannot open files of the run folder. Import captures with `wasms import har` outside.
 
 ## Options
 
