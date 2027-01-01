@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { generateCACertificate } from "mockttp";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { INSIDE, openForAgent } from "../src/agent.js";
+import { shareCaptures } from "../src/recorder.js";
 import type { Constructor } from "../src/constructor.js";
 import { containerArgs, keptOut } from "../src/container.js";
 import { listen } from "../src/http.js";
@@ -148,7 +149,12 @@ describe("the sockets for the agent", () => {
     s.on("data", (d) => (text += d));
     await until(() => text.includes("\n"));
     const { args, pid } = JSON.parse(text) as { args: string[]; pid: number };
-    expect(args).toEqual(["mcp", "--store", expect.stringContaining("store-")]);
+    // It reads captures from a folder of their own. The run folder also holds tokens and sessions.
+    expect(args).toEqual(["mcp", "--store", expect.stringContaining("store-"), "--captures", join(c.folder, "captures")]);
+    writeFileSync(join(c.folder, "001-alice.har"), "{}");
+    writeFileSync(join(c.folder, "001-alice.context.jsonl"), "");
+    writeFileSync(join(c.folder, "tokens.json"), "{}");
+    expect(readdirSync(shareCaptures(c.folder)).sort()).toEqual(["001-alice.context.jsonl", "001-alice.har"]);
     s.write("line\n");
     await until(() => text.includes("answer to line"));
     s.destroy();
@@ -315,6 +321,7 @@ describe.runIf(docker)("from inside the container", () => {
     expect(out.sizes).toEqual([512, 512, 1024]);
     expect(out.files).toEqual(["constructor.sock", "mcp.json", "wasms.sock"]);
     expect(out.wasms).toContain('"mcp","--store"');
+    expect(out.wasms).toContain('"--captures"');
     expect(app.hits).toEqual([]);
   }, 60_000);
 

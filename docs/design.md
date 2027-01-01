@@ -235,7 +235,7 @@ A small program starts first in the container. It refuses to go on if there is a
 | The memory of the host | The container gets 4 GB, and its folders in memory 2 GB of that |
 | An image of the same name in a registry | Docker is told never to fetch one |
 
-Three things stay open. The provider sees what the agent sees, and its own tools for fetching pages reach public addresses. The container shares the kernel of its host. And `wasms mcp` only reads today, so captures are imported outside until WASMS can write through it (L2).
+Three things stay open. The provider sees what the agent sees, and its own tools for fetching pages reach public addresses. The container shares the kernel of its host. And the agent can read what was captured: `wasms mcp` runs outside with the store and `captures/`, a folder of the run that holds only the HAR files and their context, so the agent imports captures and proposes changes itself. Exchanges are stored as captured, with the cookies and tokens of the test accounts. Changes to what a person wrote or accepted wait for that person (WASMS ADR 0030).
 
 ## Scope and rules
 

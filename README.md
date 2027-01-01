@@ -18,7 +18,11 @@ Copy [`examples/shopfront.yaml`](examples/shopfront.yaml), set the target and th
 node dist/cli.js up engagement.yaml
 ```
 
-It prints the address of its web page and the command that adds it to Claude Code. The agent also needs `wasms mcp`, to hold the model.
+It prints the address of its web page and the command that adds it to Claude Code. The agent also needs `wasms mcp`, to hold the model. Start it with the store and the captures of this run, so that the agent can import what it saves:
+
+```bash
+claude mcp add wasms -- node <WASMS repository>/packages/cli/dist/cli.js mcp --store ./store --captures runs/<name>/captures
+```
 
 ## Watch and decide
 
@@ -161,7 +165,7 @@ The scan's own requests do not pass through this proxy. The rules, the limits an
 The rules cover what goes through the constructor. An agent with a shell could go around them with `curl`, or read the operator token from the run folder. The container prevents that. It has no network. From inside, the agent reaches three things, through sockets that `up` opens:
 
 - the constructor's tools
-- a WASMS store, read-only, if you name one with `--wasms`
+- a WASMS store, if you name one with `--wasms`. The agent reads it, imports the captures of this run into it and proposes changes. Changes to what a person wrote or accepted wait for a person.
 - the hosts of the model provider that you list
 
 You need Docker on Linux. Build the image once. It contains Claude Code:
@@ -206,7 +210,7 @@ What the container does not prevent:
 - What the agent sees goes to the model provider. A provider with tools of its own that fetch web pages is also a way to public addresses. Turn those tools off in your account if it lets you.
 - With `--work`, the agent can change programs and settings in that folder. Look at them before you run them outside.
 - It shares the kernel with your machine, as every container does.
-- The agent cannot open files of the run folder. Import captures with `wasms import har` outside.
+- The agent cannot open files of the run folder. With `--wasms`, it imports the saved captures through the `wasms` tools, which read only `runs/<name>/captures/`. Stored exchanges are kept as captured, so the agent can read the cookies and tokens of the test accounts in them.
 
 ## Options
 
@@ -216,7 +220,7 @@ What the container does not prevent:
 | `--run-dir <folder>` | Uses another run folder than `runs/<name>` |
 | `--json` | Prints one line of JSON when ready (port, run folder, token file, hash of the scope), and everything else to standard error |
 | `--show-browser` | Shows the browser windows |
-| `--wasms <store>` | Lets an agent in the [container](#keep-the-agent-inside) read this WASMS store |
+| `--wasms <store>` | Lets an agent in the [container](#keep-the-agent-inside) read this WASMS store, import captures into it and propose changes |
 | `--model <folder>` | Also refuses what this WASMS application folder leaves out. `--engagement <name>` chooses one if it has several. |
 | `WASMS_CONSTRUCTOR_CHROMIUM` | Path of a Chromium to use instead of Playwright's |
 
@@ -345,6 +349,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
 | `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, how writes are protected against forged requests, keys (shortened), other hosts, and places that were not worked out |
 | `log.jsonl` | Tool calls, requests, refusals, approvals, changes by the operator, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
+| `captures/` | The HAR files and their context again, and nothing else. It exists from the start of a run, so `wasms mcp` can be started before anything is recorded. It is the folder for `wasms mcp --captures`, which must not read the rest of the run folder. |
 | `agent/` | Sockets and the agent's token, for the container |
 | `sessions/`, `tokens.json` | Sessions and access tokens, reused after a restart |
 
