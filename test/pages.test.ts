@@ -263,6 +263,7 @@ describe("protections", () => {
     expect(left.notOpened).toContainEqual({ url: `${origin}/logout?now`, why: "it looks like a sign-out" });
     // The rules here do not know this one, and a page can link to it as well.
     expect((await c.crawl("Anonymous", 5, "/auth/sign-off")).notOpened).toContainEqual({ url: `${origin}/auth/sign-off`, why: "it looks like a sign-out" });
+    expect((await c.crawl("Anonymous", 5, "/connect/endsession")).notOpened).toContainEqual({ url: `${origin}/connect/endsession`, why: "it looks like a sign-out" });
     c.policy.protect({ signOut: false });
     expect((await c.crawl("Anonymous", 5, "/logout?again")).pages.map((p) => p.url)).toContain(`${origin}/logout?again`);
     c.policy.protect({ approvals: true, signOut: true });

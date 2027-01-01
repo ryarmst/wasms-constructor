@@ -49,9 +49,12 @@ const gaps = (s: string) => s.replace(/\{[^}]*\}/g, "{}");
 const merge = (a: readonly string[], b: readonly string[] = []) => [...new Set([...a, ...b])].slice(0, 80);
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A script names a WebSocket by `ws://`, and an answer often by its path. Both are the same server. */
+const asHttp = (url: string) => url.replace(/^ws(s?):/, "http$1:");
+
 /** Matches the real addresses of a template: a whole address, or the end of a path when its beginning is not known. */
 export function pattern(lead: Pick<Lead, "url" | "baseUnknown">): RegExp {
-  const template = lead.url.split("?")[0]!;
+  const template = asHttp(lead.url.split("?")[0]!);
   const body = template.split(/\{[^}]*\}/).map(escape).join("[^/]+").replace(/\/$/, "");
   return new RegExp(`${lead.baseUnknown ? "" : "^"}${body}/?$`);
 }
@@ -146,7 +149,7 @@ export class Leads {
   }
 
   private matching(seen: Pick<Seen, "method" | "url" | "operations">): Lead[] {
-    const url = new URL(seen.url);
+    const url = new URL(asHttp(seen.url));
     const { origin, pathname } = url;
     const route = routeOf(url) === undefined ? "" : url.hash.split("?")[0]!;
     return this.all.filter((l) => {
@@ -167,7 +170,7 @@ export class Leads {
     for (const lead of this.matching(seen)) {
       if (lead.status === "confirmed" || lead.status === "refuted") continue;
       const isPage = lead.kind === "page";
-      const good = (seen.status >= 200 && seen.status < 300) || [400, 409, 415, 422].includes(seen.status);
+      const good = seen.status === 101 || (seen.status >= 200 && seen.status < 300) || [400, 409, 415, 422].includes(seen.status);
       // Single-page applications answer every unknown path with their HTML page.
       if (good && (isPage || !/^text\/html/i.test(seen.type))) this.settle(lead.id, "confirmed", `exchange ${seen.id}`, `${seen.status} for ${seen.state}`);
       else {

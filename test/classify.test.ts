@@ -93,6 +93,35 @@ describe("the rules of the design", () => {
     ["a DELETE that calls itself a POST", { headers: { "x-http-method-override": "DELETE" } }, "ask: destructive"],
   ])("%s", (_, input, expected) => expect(rule(input)).toBe(expected));
 
+  it.each<[string, Input]>([
+    ["deleting the session", { method: "DELETE", path: "/api/session" }],
+    ["deleting a session by its id", { method: "DELETE", path: "/api/sessions/42/" }],
+    ["deleting the sign-in", { method: "DELETE", path: "/api/auth" }],
+    ["deleting a session below it", { method: "DELETE", path: "/api/auth/session" }],
+    ["a POST that names the deletion", { method: "POST", path: "/session/destroy" }],
+    ["a form that asks for a DELETE", { type: "application/x-www-form-urlencoded", path: "/session", body: "_method=delete" }],
+    ["revoking a token", { type: "application/x-www-form-urlencoded", path: "/oauth/revoke", body: "token=x" }],
+    ["ending the session with OpenID Connect", { method: "GET", path: "/connect/endsession?id_token_hint=x" }],
+    ["WordPress", { method: "GET", path: "/wp-login.php?action=logout" }],
+    ["upper case", { method: "GET", path: "/LOGOUT" }],
+    ["a path in one word", { method: "GET", path: "/account/userLogOut" }],
+    ["a mutation", json({ query: "mutation { signOut { ok } }" }, { path: "/graphql" })],
+    ["a mutation that deletes the session", json({ query: "mutation { deleteSession(id: 1) { ok } }" }, { path: "/graphql" })],
+    ["JSON-RPC", json({ jsonrpc: "2.0", method: "user.logout", id: 1 })],
+  ])("holds a sign-out: %s", (_, input) => expect(rule(input)).toBe("ask: keep sessions alive"));
+
+  it.each<[string, Input, string]>([
+    ["signing in", json({ user: "a" }, { path: "/api/session" }), "allow: other writes"],
+    ["reading the session", { method: "GET", path: "/api/session" }, "allow: reads"],
+    ["getting a token", { type: "application/x-www-form-urlencoded", path: "/oauth/token", body: "grant_type=refresh_token" }, "allow: other writes"],
+    ["a page about tokens", { method: "GET", path: "/docs/tokens/revocation" }, "allow: reads"],
+    ["another deletion", { method: "DELETE", path: "/api/orders/5" }, "ask: destructive"],
+    ["a deletion in a folder named auth", { method: "DELETE", path: "/api/auth/users" }, "ask: destructive"],
+    ["a POST that names one there", { method: "POST", path: "/api/auth/keys/delete" }, "ask: destructive"],
+    ["a word that ends alike", { method: "GET", path: "/blogout/catalog-out" }, "allow: reads"],
+    ["a mutation that adds a session", json({ query: "mutation { addSession(title: 1) { ok } }" }, { path: "/graphql" }), "allow: other writes"],
+  ])("takes no other request for a sign-out: %s", (_, input, expected) => expect(rule(input)).toBe(expected));
+
   it("asks when no rule matches", () => expect(decide([], { method: "GET", url: new URL("http://a/"), classified: classify(facts({ method: "GET" })) }).action).toBe("ask"));
 
   it("lets a permission cover only what every reading of the path allows", () => {

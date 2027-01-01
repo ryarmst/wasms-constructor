@@ -7,7 +7,7 @@ import type { Browser, Locator, Page } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
-import { classify, effectiveMethod } from "./classify.js";
+import { classify, effectiveMethod, SIGN_OUT } from "./classify.js";
 import { ConfigError, duration, type Config } from "./config.js";
 import { addressKind } from "./address.js";
 import { addToken, crlf, hasToken, pageToken } from "./csrf.js";
@@ -89,8 +89,6 @@ type Ask = (kind: PersonRequest["kind"], host: string, question: string, validFo
 
 /** Headers of a direct request that belong to the constructor, the connection or the session. */
 const NOT_YOURS = /^(host|content-length|connection|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|x-wasms-constructor-.*)$/i;
-/** An address that ends a session when it is opened, such as /logout, /auth/sign-off or /userLogOut. Not /catalog-out. */
-const SIGN_OUT = /((?<![A-Za-z])([Ll]og|[Ss]ign|LOG|SIGN)|(?<=[a-z])(Log|Sign))[-_]?([Oo]ut|[Oo]ff|OUT|OFF)(?![a-z])/;
 const READY = 10 * 60_000;
 /** How long a person has for a sign-in in the window. */
 const SIGN_IN = 20 * 60_000;
@@ -517,16 +515,16 @@ export class Constructor {
       if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
       frontier.seen.add(url.href);
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
-      let { action, rule } = this.checkRules("GET", url.href, {}, "");
+      let { action, rule, signsOut } = this.checkRules("GET", url.href, {}, "");
       // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
-      if (action === "allow" && route !== undefined) ({ action, rule } = this.checkRoute(url.origin, route));
+      if (action === "allow" && route !== undefined) ({ action, rule, signsOut } = this.checkRoute(url.origin, route));
       if (action !== "allow") {
         notOpened.push({ url: url.href, why: rule });
         this.leads.refused({ method: "GET", url: url.href, operations: [] }, rule);
         return;
       }
       // Scripts name the address that ends the session more often than any other. While approvals are off, no rule holds a link to it.
-      if (this.policy.protections.signOut && (onlyInScripts || !this.policy.protections.approvals) && SIGN_OUT.test(decode(url.pathname + url.search + url.hash))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
+      if (this.policy.protections.signOut && (onlyInScripts || !this.policy.protections.approvals) && (signsOut || SIGN_OUT.test(decode(url.pathname + url.search + url.hash)))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
       frontier.queue.push(url.href);
     };
     return session.use("crawl", async () => {
@@ -643,13 +641,16 @@ export class Constructor {
       const map = this.recorder.scriptFile(s.hash, "map");
       return { url: s.url, states: s.states, source: readFileSync(this.recorder.scriptFile(s.hash, "js"), "utf8"), ...(existsSync(map) ? { map: readFileSync(map, "utf8") } : {}) };
     });
-    const found = await analyze({ scripts, exchanges: this.recorder.exchanges(), origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, routeBase: this.routeBase });
+    const recorded = Map.groupBy(this.recorder.exchanges(true), (e) => (/^ws/.test(e.url) ? "sockets" : "requests"));
+    const found = await analyze({ scripts, exchanges: recorded.get("requests") ?? [], origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, routeBase: this.routeBase });
     for (const [address, state] of this.routes) this.leads.opened(address, state);
+    // A script that names the WebSocket may have been read after it opened.
+    for (const e of recorded.get("sockets") ?? []) if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state || "the recording", method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: [] });
     return found;
   }
 
   /** What the exclusions and the rules say about a route, read as if it were a path. `paths` of the scope are about requests. */
-  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule"> {
+  private checkRoute(origin: string, route: string): Pick<Decision, "action" | "rule"> & { signsOut: boolean } {
     // Set and not resolved: `//logout` would be a host.
     const url = new URL(origin);
     const [, path, query] = /^([^?]*)(.*)$/s.exec(route)!;
@@ -657,14 +658,14 @@ export class Constructor {
     url.search = query!;
     const classified = classify({ method: "GET", url, headers: {}, body: Buffer.alloc(0) });
     const excluded = this.policy.scope.excluded({ url, classified });
-    return excluded ? { action: "refuse", rule: outsideOf(excluded) } : this.policy.byRules("GET", url, classified);
+    return { ...(excluded ? { action: "refuse" as const, rule: outsideOf(excluded) } : this.policy.byRules("GET", url, classified)), signsOut: !!classified.signsOut };
   }
 
   checkRules(method: string, target: string, headers: Record<string, string>, body: string) {
     const url = new URL(target, this.origin);
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const classified = classify({ method, url, headers: lower, body: Buffer.from(body) });
-    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: classified.operations };
+    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: classified.operations, signsOut: !!classified.signsOut };
   }
 
   // ---- Signing in ----

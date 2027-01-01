@@ -27,6 +27,8 @@ export interface Classified {
   opaque?: string;
   /** It opens a WebSocket. What is asked for follows in its messages. */
   handshake?: true;
+  /** It looks like one that ends a session: by its address, its method, or the name of what it asks for. */
+  signsOut?: true;
 }
 
 /** The method that the server acts on. Frameworks let a form, which can only send POST, ask for another one. */
@@ -40,6 +42,23 @@ const DELETE_WORD = new RegExp(`(?<![A-Za-z])(?:${DELETES})${NOT_PAST}`, "i");
 const DELETE_HUMP = new RegExp(`(?<=[a-z0-9])(?:${DELETES.replace(/\b\w/g, (c) => c.toUpperCase())})${NOT_PAST}`);
 /** `/posts/3/destroy`, `bulkDelete`, `delete_account.php`. Not `/deleted` or `/removals`. */
 const namesDeletion = (name: string) => DELETE_WORD.test(name) || DELETE_HUMP.test(name);
+/** A name that ends a session, such as /logout, /auth/sign-off or /userLogOut. Not /catalog-out. */
+export const SIGN_OUT = /((?<![A-Za-z])([Ll]og|[Ss]ign|LOG|SIGN)|(?<=[a-z])(Log|Sign))[-_]?([Oo]ut|[Oo]ff|OUT|OFF)(?![a-z])/;
+const SESSION = "(?:(?:user|auth|login|access|refresh)[-_]?)?(?:sessions?|tokens?)";
+/** `DELETE /api/session`, also with an id or `/delete` behind it. `/auth` is often only the folder of other things, such as `/auth/users`. */
+const SESSION_PATH = new RegExp(`/(?:${SESSION}(?:/[^/]+)?|logins?|auth)(?:/(?:${DELETES}))?/?$`, "i");
+/** Addresses at which OAuth and OpenID Connect servers take back a token or end the session. */
+const SESSION_END = /\/((oauth2?|oidc|connect|auth|tokens?|sessions?)\/([^/]+\/)*(revoke|revocation|invalidate|end)|end[-_]?session)(\/|$)/i;
+/** `deleteSession`, `sessionDestroy`, `revoke_token`. */
+const END = "delete|destroy|remove|revoke|invalidate|end|terminate|close|expire";
+const SESSION_CALL = new RegExp(`^(?:.*[-_./:])?(?:(?:${END})[-_]?(?:all[-_]?|my[-_]?|current[-_]?)?${SESSION}|${SESSION}[-_]?(?:${END}))$`, "i");
+
+/** Whether a request looks like a sign-out. Applications end a session in many ways, and `/logout` is only one. */
+function looksLikeSignOut(kinds: ReadonlySet<RequestKind>, paths: string[], names: string[]): boolean {
+  if (paths.some((p) => SIGN_OUT.test(p)) || names.some((n) => SIGN_OUT.test(n) || SESSION_CALL.test(n))) return true;
+  return (kinds.has("destructive") && paths.some((p) => SESSION_PATH.test(p))) || (!kinds.has("read") && paths.some((p) => SESSION_END.test(p))) || paths.some((p) => /\/end[-_]?session(\/|$)/i.test(p));
+}
+
 /** Fields whose value says what a request does. */
 const ACTION = /^(action|act|do|op|operation|cmd|command|task|method)$/;
 
@@ -302,10 +321,12 @@ function ofMethod(method: string): RequestKind {
 
 function result(reader: Reader, kinds: Set<RequestKind>, method: string, path = ""): Classified {
   // Many applications delete with a POST, and only a name says so. A read is left alone: it often shows a page that asks first.
-  if (kinds.has("write") && [...pathForms(path).all, ...reader.operations, ...reader.actions].some(namesDeletion)) kinds.add("destructive");
+  const names = [...reader.operations, ...reader.actions];
+  const paths = pathForms(path).all;
+  if (kinds.has("write") && [...paths, ...names].some(namesDeletion)) kinds.add("destructive");
   if (reader.opaque) kinds.add("opaque");
   if (kinds.size > 1) kinds.delete("read");
-  return { kinds, operations: [...new Set(reader.operations)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(reader.opaque ? { opaque: reader.opaque } : {}) };
+  return { kinds, operations: [...new Set(reader.operations)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, names) ? { signsOut: true as const } : {}), ...(reader.opaque ? { opaque: reader.opaque } : {}) };
 }
 
 export function classify(request: RequestFacts): Classified {

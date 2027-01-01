@@ -347,7 +347,7 @@ rules:
     match: { kind: opaque }
     then: ask
   - name: keep sessions alive
-    match: { path: "/logout|/signout" }
+    match: { signOut: true }
     then: ask
   - name: reads that look like actions
     match: { kind: read, path: "/(delete|remove|revoke|disable|reset|approve)(/|$)" }
@@ -384,6 +384,7 @@ states:
 - Socket.IO is read on its usual path only: connecting, pings and joining are reads, and an event is a write with the name of the event as its operation. Refusing those packets made pages reconnect again and again.
 - A body is parsed by its content as well as its `Content-Type`, since some servers accept JSON sent as `text/plain`.
 - A request is **opaque** when the rules cannot tell what it does: a body that does not parse or exceeds the size limit, a persisted GraphQL query sent only as a hash, or a binary message. It has its own kind so that `other writes: allow` does not let it through.
+- `signOut` matches requests that look like a sign-out, in whatever form: `/logout`, `DELETE /api/session`, `POST /oauth/revoke`, `/connect/endsession`, `action=logout`, or a GraphQL or JSON-RPC operation such as `signOut` or `deleteSession`. A rule for the path `/logout` alone let `DELETE /api/session` through. It goes by names, so a sign-out with a name of its own still needs a `path` or `operation`.
 - `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects. It also matches a harmless member of the same name, such as `role` in the messages of a chat. Approving it once with `--always` allows that path from then on.
 - The model's `safety` value can make a request stricter and never more permissive, since the agent writes the model.
 
@@ -671,7 +672,7 @@ Each run has a folder:
 - **Leads**, one JSON line per change.
 - **A log**, one JSON line per tool call, decision, approval, person request, sign-in and request, joined by an id. It refers to exchanges by hash and does not copy them. The value of a code is not logged.
 
-HAR has no place for WebSocket messages. The proxy writes them to the log at first; turning them into WASMS evidence comes later.
+HAR has no place for WebSocket messages. The constructor saves them as Chrome's developer tools do: the request that opened the connection is an entry with the messages in `_webSocketMessages`, without those that a rule refused. A connection that stays open is saved again when it carried more, with the new messages only. Between two saves, at most 2,000 messages and 4 MB of one connection are kept, and 64 KB of one message. The WASMS importer makes an Interaction for each kind of message. The log has the messages as well.
 
 ## What it needs from WASMS
 
@@ -704,7 +705,7 @@ Two rows are in no plan: State, sender and discovery method on import, and scrip
 | **C3 Oversee** | See the steps below. **Required before any target that is not a local test application.** | The tests listed below pass. |
 | **C4 Join** | The agent works through the WASMS suggestion queue. Optionally, the connection from the Burp extension for leads and codes. | A person suggests an Interaction from Burp. The agent adds it to the model, tries it as every other State, and the suggestion links to the result. |
 | **C5 Loop** | The full loop with WASMS L3 and L4 | An agent maps shopfront, bookhive and ledgerline from a URL and test accounts with no generator script and no person, scored against the December runs |
-| **Later** | Browser extension, SMS gateway, streamed sign-in, WebSocket evidence, unattended runs with a cheaper model for routine steps | |
+| **Later** | Browser extension, SMS gateway, streamed sign-in, unattended runs with a cheaper model for routine steps | |
 
 **C1 on 2026-12-27:** everything it delivers is built, and the refusals in the first half of its exit test are automated in `test/fence.test.ts` and pass on both Chromium builds. The shopfront run is still to do, since that application was not available where C1 was built.
 
