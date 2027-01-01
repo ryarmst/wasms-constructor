@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 type Headers = Array<{ name: string; value: string }>;
@@ -52,6 +52,27 @@ const headerValue = (headers: Headers, name: string) => headers.find((h) => h.na
 const isText = (mime: string, body: Buffer) => /^text\/|json|xml|javascript|x-www-form-urlencoded|graphql/i.test(mime) || (!body.includes(0) && !/^(image|font|audio|video)\/|octet-stream/i.test(mime) && Buffer.from(body.toString("utf8")).equals(body));
 export const isScript = (mime: string) => /^(text|application)\/(x-)?(java|ecma)script\b/i.test(mime);
 
+/** Where `wasms mcp --captures` may read. It holds the HAR files and their context, and nothing else of the run folder. */
+export const capturesFolder = (runFolder: string) => join(runFolder, "captures");
+
+/**
+ * Puts the saved HAR files and their context into the captures folder, as links where the file system allows them.
+ * The run folder itself also holds tokens and sessions, so a program that reads files by name never gets it.
+ */
+export function shareCaptures(runFolder: string): string {
+  const folder = capturesFolder(runFolder);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const name of readdirSync(runFolder)) {
+    if (!/^\d+-.*\.(har|context\.jsonl)$/.test(name) || existsSync(join(folder, name))) continue;
+    try {
+      linkSync(join(runFolder, name), join(folder, name));
+    } catch {
+      copyFileSync(join(runFolder, name), join(folder, name));
+    }
+  }
+  return folder;
+}
+
 /** The run folder: the log, HAR files with their context, and scripts. */
 export class Recorder {
   private readonly pending = new Map<string, Exchange>();
@@ -76,6 +97,8 @@ export class Recorder {
     for (const dir of [folder, join(folder, "scripts")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     // The folder is kept over a restart, so numbering goes on from the last file.
     this.saves = Math.max(0, ...readdirSync(folder).map((f) => Number(/^(\d+)-.*\.har$/.exec(f)?.[1] ?? 0)));
+    // From the start, so that `wasms mcp --captures` can be started before anything is recorded. Captures of an earlier start are in it again.
+    shareCaptures(folder);
   }
 
   log(type: string, data: Record<string, unknown>) {
@@ -203,7 +226,7 @@ export class Recorder {
       before = part[0];
       part[2] = this.saves;
     }
-    return parts.map(([name, exchanges, number]) => {
+    const saved = parts.map(([name, exchanges, number]) => {
       const base = join(this.folder, `${String(number).padStart(3, "0")}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
       writeHar(`${base}.har`, exchanges);
       const written = new Set(exchanges);
@@ -214,6 +237,8 @@ export class Recorder {
       this.log("save", { state: name, har: `${base}.har`, entries: exchanges.length });
       return { state: name, har: `${base}.har`, context: `${base}.context.jsonl`, entries: exchanges.length, summary: [...counts].map(([k, v]) => (v.length > 1 ? `${k} (${v.length} times)` : k)) };
     });
+    shareCaptures(this.folder);
+    return saved;
   }
 
   /** The browser's report of the same request: same method and URL, closest in time. */

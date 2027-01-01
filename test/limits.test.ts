@@ -1,5 +1,5 @@
 // Limits for everything that a host gets, and leaving a host alone that says it gets too much.
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -297,5 +297,13 @@ describe("in a run", () => {
       busy.closeAllConnections();
       busy.close();
     }
+  });
+});
+
+describe("the captures folder", () => {
+  it("is there from the start of a run, so that wasms mcp --captures can start before the first save", () => {
+    const { folder } = new Recorder(join(mkdtempSync(join(tmpdir(), "wc-captures-")), "run"));
+    expect(existsSync(join(folder, "captures"))).toBe(true);
+    expect(statSync(join(folder, "captures")).mode & 0o777).toBe(0o700);
   });
 });

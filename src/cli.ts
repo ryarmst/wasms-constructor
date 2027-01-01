@@ -31,7 +31,7 @@ const USAGE = `Usage:
 
 A State with "signIn: person", or one that a person takes over on the web page, opens a browser window on this machine's display.
 agent starts a harness in a container without a network, from which only the MCP servers and the hosts under "agent" can be reached.
---wasms lets that agent read a WASMS store. --work gives it a folder of yours, --env passes on a variable such as an API key.
+--wasms lets that agent use a WASMS store. --work gives it a folder of yours, --env passes on a variable such as an API key.
 --port must be the same for up, requests, answer, approve and protections.
 up --unprotected starts with all protections off, for a test system where nothing can be lost. The scope still holds.
 --model takes what a WASMS application folder leaves out, and never adds to the scope.

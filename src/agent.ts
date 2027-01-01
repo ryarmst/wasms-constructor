@@ -10,6 +10,7 @@ import { ConfigError } from "./config.js";
 import type { Constructor } from "./constructor.js";
 import { Dialer, DialError, type Lookup } from "./dialer.js";
 import { holds, LOCAL, mcpOf } from "./http.js";
+import { shareCaptures } from "./recorder.js";
 
 /** Where the container sees the folder, and where it finds the constructor. */
 export const INSIDE = "/run/constructor";
@@ -23,7 +24,7 @@ const ENCRYPTED_HELLO = 0xfe0d;
 const LAST_WORDS = 5000;
 
 export interface AgentOptions {
-  /** A WASMS store, which the agent reads through `wasms mcp`. */
+  /** A WASMS store, which the agent reads and changes through `wasms mcp`. Its changes to what a person wrote wait for a person. */
   store?: string | undefined;
   /** The program that serves it: a command, or a script for Node. */
   wasms?: string | undefined;
@@ -89,7 +90,7 @@ export async function openForAgent(c: Constructor, { store, wasms = process.env.
   };
   try {
     await listen(server, sockets.constructor);
-    if (store !== undefined) await listen(createServer({ allowHalfOpen: true }, (client) => serveStore(client, wasms, resolve(store), children, (why) => c.recorder.log("wasms-mcp", { why }))), sockets.wasms);
+    if (store !== undefined) await listen(createServer({ allowHalfOpen: true }, (client) => serveStore(client, wasms, resolve(store), shareCaptures(c.folder), children, (why) => c.recorder.log("wasms-mcp", { why }))), sockets.wasms);
   } catch (err) {
     await close();
     throw err;
@@ -146,11 +147,14 @@ async function tunnel(dialer: Dialer, to: string, client: Socket, head: Buffer, 
   upstream.pipe(client);
 }
 
-/** Starts `wasms mcp` for one connection, outside the container, so that the agent gets its answers and not its files. */
-function serveStore(client: Socket, program: string, store: string, children: Set<() => void>, note: (why: string) => void) {
+/**
+ * Starts `wasms mcp` for one connection, outside the container, so that the agent gets its answers and not its files.
+ * It can import the saved captures, and only those: the server reads from the captures folder, not from the run folder.
+ */
+function serveStore(client: Socket, program: string, store: string, captures: string, children: Set<() => void>, note: (why: string) => void) {
   const [command, first] = /\.m?js$/.test(program) ? [process.execPath, [program]] : [program, []];
   if (children.size >= 8) return void client.destroy();
-  const child = spawn(command, [...first, "mcp", "--store", store], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(command, [...first, "mcp", "--store", store, "--captures", captures], { stdio: ["pipe", "pipe", "pipe"] });
   let timer: NodeJS.Timeout | undefined;
   const end = () => {
     clearTimeout(timer);
