@@ -327,7 +327,7 @@ The constructor also listens to the application. After a `429` it leaves that ho
 
 The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A script or style without the name of a file is kept when the application calls it `public`. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
 
-Pages that ask for news send the same write again and again. In the trial with Zabbix they used at least 88 of 150 writes. A write that a page sends while it is only being opened therefore counts once. It is recognised without its token and the number of the call. What is sent during a click, or by a person in the window, is not learned as such, so that pressing a button many times still reaches the limit. A write that a page sends later, when the click is already answered, looks like one of its own.
+Pages that ask for news send the same write again and again. In the trial with Zabbix they used at least 88 of 150 writes. A write that a page sends while it is only being opened therefore counts once. It is recognised without its token and the number of the call. What is sent during a click always counts, so that pressing a button many times still reaches the limit. What a person sends in the window is never learned as such, but what the page was already known to repeat stays free meanwhile. A write that a page sends later, when the click is already answered, looks like one of its own.
 
 A request can wait for a limit. The lent session, the pause, the end of the engagement and the read-only crawl are therefore checked again at the moment it is sent.
 
@@ -393,7 +393,7 @@ states:
 
 **Protections** are switches that belong to the operator: `approvals`, `signOut` and `readOnlyCrawl`. Most runs are against isolated test systems, where a delete costs nothing and a person who has to approve it costs time. Without `approvals`, an `ask` counts as `allow`, and the log keeps the rule. The scope, `refuse` rules and limits are no protections in this sense and cannot be switched. The agent cannot change them either.
 
-**During a crawl** the State is read-only, unless `readOnlyCrawl` is off. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
+**During a crawl** the State is read-only, unless `readOnlyCrawl` is off. The crawl then also leaves out addresses such as `?action=host.delete` that only scripts name, because a `GET` may carry them out. It opens one when a page links to it. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
 
 Cloud metadata addresses are always refused, including their IPv6-mapped forms. Private addresses are refused unless they are listed as targets or under `localSignIn`, and those hosts are refused at any other address. Event streams and large downloads pass through without being buffered, and only their beginning is kept.
 

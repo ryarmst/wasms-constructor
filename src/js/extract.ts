@@ -149,6 +149,9 @@ interface Found {
 }
 type Look = (env: Env) => Found | undefined;
 
+/** What the query of an address chooses. Its values can have gaps, which choose nothing. */
+const chosenOf = (search: string) => chosenIn([...search.matchAll(/(?:^|&)([^=&{}]+)=([^&]*)/g)].map((m): [string, string] => [m[1]!, m[2]!]));
+
 class Extraction {
   private readonly r: Resolver;
   private readonly calls = new Map<string, Call>();
@@ -564,9 +567,10 @@ class Extraction {
       const [address = "", search = ""] = cleaned(whole).split(/\?(.*)/s);
       if (!/^\.?\/|^https?:\/\//.test(address) && !SERVED_PAGE.test(address)) continue;
       if (STATIC.test(address) && !/\.html?$/i.test(address)) continue;
-      const url = address.replace(/^\.\//, "/") + (/^!?\//.test(route) ? `#${route.split("?")[0]}` : "");
-      if (!/[A-Za-z]/.test(url.replace(/^https?:\/\/[^/]*/, "").replace(/\{[^}]*\}/g, ""))) continue;
+      const plain = address.replace(/^\.\//, "/") + (/^!?\//.test(route) ? `#${route.split("?")[0]}` : "");
+      if (!/[A-Za-z]/.test(plain.replace(/^https?:\/\/[^/]*/, "").replace(/\{[^}]*\}/g, ""))) continue;
       const query = [...search.matchAll(/(?:^|&)([^=&{}]+)=/g)].map((m) => m[1]!);
+      const url = withChosen(plain, chosenOf(search));
       if (this.once("pages", templateKey(url)) && this.out.pages.length < 500) this.out.pages.push({ url, query, at: this.at(at) });
     }
   }
@@ -589,8 +593,7 @@ class Extraction {
       const query = [...[...search.matchAll(/(?:^|&)([^=&{}]+)=/g)].map((m) => m[1]!), ...found.query];
       const base = /^\{[^}]*\}/.test(address);
       // One address for many operations: each that is chosen by a fixed value is a request of its own.
-      const chosen = chosenIn([...search.matchAll(/(?:^|&)([^=&{}]+)=([^&]*)/g)].map((m): [string, string] => [m[1]!, m[2]!]));
-      const url = withChosen(base ? address.replace(/^\{[^}]*\}\/?/, "/") : address, chosen);
+      const url = withChosen(base ? address.replace(/^\{[^}]*\}\/?/, "/") : address, chosenOf(search));
       const methods = found.kind === "http" ? found.methods.map((m) => textOf(m).toUpperCase()) : ["GET"];
       for (const m of methods.length ? methods : ["GET"]) {
         const method = HTTP.test(m) ? m : undefined;
@@ -734,7 +737,7 @@ class Extraction {
           this.callParts.add(`/${segments.slice(0, i + 1).join("/")}`);
         }
       }
-      for (const p of this.out.pages) this.callParts.add(templateKey(p.url).replace(/\/$/, ""));
+      for (const p of this.out.pages) this.callParts.add(templateKey(p.url.split("?")[0]!).replace(/\/$/, ""));
     }
     return this.callParts;
   }
@@ -752,12 +755,12 @@ class Extraction {
   private choice(text: string, at: Node) {
     const [, address, search] = /^(?:\.?\/)?((?:[\w~-][\w.~-]*\/)*[\w~-][\w.~-]*)?\?([^\s#]+)/.exec(text) ?? [];
     if (!address || !search) return;
-    for (const c of chosenIn(new URLSearchParams(search.replace(/&amp;/g, "&")))) {
-      const path = withChosen(`/${address}`, [c]);
-      const known = (url: string) => url.replace(/^https?:\/\/[^/]*/, "").replace(/^\/?/, "/") === path;
-      if (this.out.calls.some((x) => known(x.url)) || this.out.pages.some((x) => known(x.url))) continue;
-      if (this.once("paths", path) && this.out.paths.length < 1000) this.out.paths.push({ path, at: this.at(at) });
-    }
+    const chosen = chosenIn(new URLSearchParams(search.replace(/&amp;/g, "&")));
+    if (!chosen.length) return;
+    const path = withChosen(`/${address}`, chosen);
+    const known = (url: string) => url.replace(/^https?:\/\/[^/]*/, "").replace(/^\/?/, "/") === path;
+    if (this.out.calls.some((x) => known(x.url)) || this.out.pages.some((x) => known(x.url))) return;
+    if (this.once("paths", path) && this.out.paths.length < 1000) this.out.paths.push({ path, at: this.at(at) });
   }
 
   private string(n: Node) {

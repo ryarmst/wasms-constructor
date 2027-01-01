@@ -36,6 +36,7 @@ describe("requests", () => {
     ["a wrapper that gets the operation", "Overlay.prototype.load = function (action, options) { var url = new Curl('z.php'); url.setArgument('action', action); this.xhr = jQuery.ajax({ url: url.getUrl(), type: 'post', data: options }) }; function PopUp(action, parameters) { const overlay = find(); overlay.load(action, parameters) } PopUp('host.edit', { hostid: 1 }); PopUp('item.edit')", ["POST z.php?action=host.edit ?action {hostid}", "POST z.php?action=item.edit ?action"]],
     ["an address object that a private method gets", "const view = new class { enable(i) { const c = new Curl('z.php'); c.setArgument('action', 'host.enable'); this.#post(i, c) } drop(i) { const c = new Curl('z.php'); c.setArgument('action', 'host.delete'); this.#post(i, c) } #post(ids, url) { return fetch(url.getUrl(), { method: 'POST', body: JSON.stringify({ ids }) }) } }", ["POST z.php?action=host.delete ?action {ids}", "POST z.php?action=host.enable ?action {ids}"]],
     ["a method of an old class that is called on this", "News.prototype.ask = function (what, data) { return fetch('z.php?action=' + what, { method: 'POST', body: JSON.stringify(data) }) }; News.prototype.mute = function () { this.ask('news.mute', { on: 1 }) }; News.prototype.read = function (ids) { this.ask('news.read', { ids }) }", ["POST z.php?action=news.mute ?action {on}", "POST z.php?action=news.read ?action {ids}"]],
+    ["a query helper without its library", "import { stringify } from 'qs'; fetch('/s.php?' + stringify({ op: 'list', a }))", ["GET /s.php?op=list ?op,a"]],
     ["an object that only looks like an address", "function f(a) { fetch(a.href) } f({ href: '/api/x' }); function g(u) { fetch(u.href) } const u = new URL('/z.php', location.href); u.searchParams.set('action', 'a.list'); g(u)", ["GET /api/x", "GET /z.php?action=a.list ?action"]],
     ["a helper that makes a query", "function toSearchParams(o) { return walk(o) } function zUrl(args, path = 'z.php') { return `${path}?${toSearchParams(args)}` } const u = zUrl({ action: 'host.massdelete', [TOKEN]: t, ids }); fetch(u, { method: 'POST' }); fetch('/q.php?' + $.param({ op: 'list', q })); fetch('/r.php?' + new URLSearchParams({ op: 'one' }))", ["GET /q.php?op=list ?op,q", "GET /r.php?op=one ?op", "POST z.php?action=host.massdelete ?action,ids"]],
   ])("%s", (_, source, expected) => {
@@ -95,6 +96,12 @@ describe("pages that a script opens", () => {
     ["what is no page", "location.href = 'mailto:a@b.test'; location.href = next; open('about:blank'); open(''); location.href = '#top'; location.href = '/'; open('/logo.png'); location.href = 'javascript:' + x; location.href = cfg.a + '/edit'", []],
     ["names that are not the browser's", "function f(location, open) { location.href = '/x'; location.replace('/y'); open('/z') } text.replace('/a', '/b'); Object.assign('/c'); dialog.open('/d'); this.location = '/e'", []],
   ])("%s", (_, source, expected) => expect(pages(source)).toEqual(expected));
+
+  it("keeps the operations at one address apart, and what one address chooses together", () => {
+    expect(pages("location.href = 'z.php?action=host.list'; location.href = 'z.php?action=host.edit&id=' + id")).toEqual(["z.php?action=host.edit ?action,id", "z.php?action=host.list ?action"]);
+    expect(one("location.href = 'z.php?action=host.list'; fetch('/i.php?module=users&action=edit')").paths).toEqual([]);
+    expect(one("const u = '/i.php?module=users&action=edit'").paths.map((p) => p.path)).toEqual(["/i.php?action=edit&module=users"]);
+  });
 
   it("does not name a page a second time as a path", () => {
     expect(one("window.open('/reports/daily')").paths).toEqual([]);

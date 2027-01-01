@@ -55,7 +55,7 @@ Three protections can be switched, each for itself or all together. All are on a
 | --- | --- | --- |
 | `approvals` | A request that matches an `ask` rule, or no rule, waits for a person | It is sent, and logged with the rule and `approvals are off` |
 | `signOut` | A crawl leaves out addresses that look like a sign-out, if only a script names them or if `approvals` is off | A crawl opens them, unless a rule holds them back |
-| `readOnlyCrawl` | Pages cannot write during a crawl | The rules decide about what pages send by themselves. A crawl still sends no form. |
+| `readOnlyCrawl` | Pages cannot write during a crawl, and it leaves out addresses such as `?action=host.delete` that only scripts name | The rules decide about what pages send by themselves, and a crawl opens those addresses. It still sends no form. |
 
 The scope, rules that say `refuse`, and the limits always hold.
 
@@ -305,7 +305,7 @@ limits:
     api.example.com: { perSecond: 1, perMinute: 30 }
 ```
 
-A write that a page sends when it is only opened, such as a question for news every minute, counts once toward `writes` for each State. Every repetition still counts toward `total`. What a click sends counts each time, and so does what a person sends in the window.
+A write that a page sends when it is only opened, such as a question for news every minute, counts once toward `writes` for each State. Every repetition still counts toward `total`. What is sent during a click counts each time.
 
 Files leave a quarter of each minute to other requests, and a request goes before the files that wait for the same second. Files still wait as long as they take, so pages load slowly: with 30 requests a minute, a page with 50 files needs about two minutes. The files of a page that was left are forgotten. A sign-in host counts only if `hosts` names it. Write a host without its port. One that is not in the scope is an error, unless `unlistedAssets` lets pages ask for others.
 

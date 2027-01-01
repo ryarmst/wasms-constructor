@@ -148,7 +148,7 @@ const Switch = z.union([z.boolean(), z.enum(["on", "off"])]).transform((v) => v 
 export const PROTECTIONS = {
   approvals: "A request that a rule asks about waits for a person. Off: it is sent.",
   signOut: "A crawl leaves out addresses that look like a sign-out. Off: only a rule holds them back.",
-  readOnlyCrawl: "Pages cannot write during a crawl. Off: the rules decide about what they send.",
+  readOnlyCrawl: "Pages cannot write during a crawl, and it leaves out addresses with an action that only scripts name. Off: the rules decide about what they send, and it opens those.",
 } as const;
 export type Protection = keyof typeof PROTECTIONS;
 export type Protections = Record<Protection, boolean>;

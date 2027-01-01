@@ -142,13 +142,14 @@ describe("writes that pages send when they are only opened", () => {
   const send = async (how: string, path: string, body: string, type = "application/json") => {
     const url = new URL(path, HOST);
     const classified = classify({ method: "POST", url, headers: { "content-type": type }, body: Buffer.from(body) });
-    return policy.spend(classified, () => undefined, url, "request", policy.isRoutine("A", how, classified, () => likeness("POST", url, Buffer.from(body), type)));
+    return policy.spend(classified, () => undefined, url, "request", policy.routineOf("A", how, classified, () => likeness("POST", url, Buffer.from(body), type)));
   };
 
   it("count once, and what follows a click counts each time", async () => {
     for (let id = 1; id < 20; id++) expect(await send("page", "/rpc", `{"jsonrpc":"2.0","method":"zabbix.status","params":{},"id":${id}}`)).toBeUndefined();
     expect(policy.used).toMatchObject({ total: 19, writes: 1 });
-    await send("browser_click", "/buy", '{"item":1}');
+    // A click that sends the same counts too.
+    await send("browser_click", "/rpc", '{"jsonrpc":"2.0","method":"zabbix.status","params":{},"id":20}');
     await send("browser_click", "/buy", '{"item":1}');
     expect(await send("browser_click", "/buy", '{"item":1}')).toBe("limit of 3 writes reached");
     expect(await send("page", "/rpc", '{"jsonrpc":"2.0","method":"zabbix.status","params":{},"id":99}')).toBeUndefined();
@@ -156,6 +157,14 @@ describe("writes that pages send when they are only opened", () => {
     expect(await send("person", "/buy", '{"item":1}')).toBe("limit of 3 writes reached");
     expect(await send("person", "/buy", '{"item":1}')).toBe("limit of 3 writes reached");
   });
+});
+
+it("learns nothing from a write that was refused", async () => {
+  const policy = new Policy(configOf("{ writes: 0 }"), new Recorder(mkdtempSync(join(tmpdir(), "limits-"))));
+  const url = new URL("/news", HOST);
+  const classified = classify({ method: "POST", url, headers: {}, body: Buffer.alloc(0) });
+  const send = () => policy.spend(classified, () => undefined, url, "request", policy.routineOf("A", "page", classified, () => "news"));
+  expect([await send(), await send()]).toEqual(["limit of 0 writes reached", "limit of 0 writes reached"]);
 });
 
 describe("Retry-After", () => {

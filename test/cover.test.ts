@@ -30,6 +30,7 @@ const PAGES: Record<string, [number, string, string]> = {
     window.report = () => call("GET", "/reports/sales");
     window.profile = () => { location.href = "/profile" };
     window.leave = () => location.assign("/auth/sign-off");
+    window.drop = () => location.assign("/z.php?action=host.delete");
     window.end = () => location.assign("/logout/all");
     window.list = () => window.open("/catalog-out");
     window.attach = () => new FileUploader({ url: "/rest/attachments", paramName: "doc" });
@@ -111,6 +112,9 @@ describe("the tools", () => {
     c.leads.observe({ id: "1", state: "Anonymous", method: "GET", url: `${app.origin}/auth/sign-off`, status: 302, type: "text/html", operations: [] });
     const text = await call("crawl", { state: "Anonymous" });
     expect(text).toMatch(/\/auth\/sign-off: it looks like a sign-out/);
+    // It would be a GET, but may delete all the same.
+    expect(lead("/z.php?action=host.delete")).toMatchObject({ kind: "page", status: "open" });
+    expect(text).toMatch(/action=host\.delete: only a script names it/);
     // A rule comes first, and says so.
     expect(text).toMatch(/\/logout\/all: keep sessions alive/);
     expect(lead("/logout/all").status).toBe("blocked");
@@ -118,6 +122,11 @@ describe("the tools", () => {
     expect(await call("crawl", { state: "Anonymous" })).not.toContain("sign-off");
     expect([hit("/profile"), hit("/profile/keys"), hit("/auth/sign-off")]).toEqual([["GET"], ["GET"], []]);
     expect(lead("/profile").status).toBe("confirmed");
+    expect(hit("/z.php")).toEqual([]);
+    c.policy.protect({ readOnlyCrawl: false });
+    await call("crawl", { state: "Anonymous" });
+    c.policy.protect({ readOnlyCrawl: true });
+    expect(hit("/z.php")).toEqual(["GET"]);
     expect(lead("/auth/sign-off").status).toBe("open");
   });
 
@@ -136,6 +145,12 @@ describe("the tools", () => {
     expect(c.leads.get(sales.id).status).toBe("confirmed");
     const made = app.hits.find((h) => h.url.includes("no-such-"))!;
     expect(made.url).toMatch(/^\/rest\/reports\/no-such-[0-9a-f]{8}$/);
+    // The same where a parameter of the first page chooses.
+    const { lead: root } = c.leads.add({ kind: "request", method: "GET", url: `${app.origin}/?action=host.edit`, from: [{ how: "agent", where: "" }] });
+    PAGES["/"] = [403, HTML, ""];
+    await call("send_request", { state: "Anonymous", method: "GET", url: "/?action=host.edit", lead: root.id });
+    delete PAGES["/"];
+    expect(app.hits.at(-1)!.url).toMatch(/^\/\?action=no-such-[0-9a-f]{8}$/);
   });
 
   it("marks a lead that a rule refuses, and takes the agent's word for the rest", async () => {
@@ -205,6 +220,11 @@ describe("leads", () => {
     expect(leads.get(users).status).toBe("blocked");
     const html = '<form method="post" action="/z.php"><input type="hidden" name="action" value="user.update"><input name="action_note" value="x"></form><form method="post" action="/maps.php"><button name="action" value="map.export">E</button><button name="action" value="map.delete">D</button></form><a href="/z.php?action=user.list&page=2&sort=name">x</a><button data-url="/z.php?action=user.csv" data-other="a?b">x</button>';
     expect(readResponse("http://a/", "text/html", html, () => true).map((l) => `${l.method} ${l.url}`)).toEqual(["GET http://a/z.php?action=user.list", "undefined http://a/z.php?action=user.csv", "POST http://a/z.php?action=user.update", "POST http://a/maps.php?action=map.export", "POST http://a/maps.php?action=map.delete"]);
+  });
+
+  it("keeps what a form or a script chooses together", () => {
+    const html = '<form method="post" action="/i.php"><input type="hidden" name="module" value="users"><input type="hidden" name="action" value="edit"><button name="op" value="save">S</button><button name="action" value="drop">D</button></form><form method="post" action="/j.php"><input type="hidden" name="module" value="users"><input type="hidden" name="action" value="edit"></form>';
+    expect(readResponse("http://a/", "text/html", html, () => true).map((l) => l.url)).toEqual(["http://a/i.php?action=edit&module=users&op=save", "http://a/i.php?action=drop&module=users", "http://a/j.php?action=edit&module=users"]);
   });
 
   it("does not take the page of a single-page application for a confirmation", () => {

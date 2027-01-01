@@ -461,7 +461,7 @@ export class Resolver {
           }
         }
         // `$.param({ ... })`, `qs.stringify({ ... })`, and helpers of the application that are named for it.
-        if (args.length === 1 && (QUERY_HELPER.test(name ?? "") || (name === "stringify" && /^(qs|querystring)$/i.test(callee.object.name ?? "")) || (name === "param" && /^(\$|jQuery)$/.test(callee.object?.name ?? "")))) return this.queryOf(args[0], env, depth);
+        if (args.length === 1 && (QUERY_HELPER.test(name ?? "") || (name === "stringify" && (callee.type === "Identifier" || /^(qs|querystring)$/i.test(callee.object?.name ?? ""))) || (name === "param" && /^(\$|jQuery)$/.test(callee.object?.name ?? "")))) return this.queryOf(args[0], env, depth);
         break;
       }
       case "MemberExpression":

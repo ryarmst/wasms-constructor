@@ -33,6 +33,13 @@ export const outsideOf = (v: ScopeVerdict) => `${v.layer === "model" ? "excluded
 
 /** What a State does while a page sends something that nobody asked for: nothing, or opening a page. */
 const OPENS = new Set(["page", "browser_navigate", "crawl"]);
+/** What the agent does to a page. Whatever is sent meanwhile counts. */
+const ACTS = /^browser_(click|type|fill_form|select|press_key)$/;
+
+export interface Routine {
+  key: string;
+  learn: boolean;
+}
 
 export class Policy {
   readonly refusals: Refusal[] = [];
@@ -206,15 +213,13 @@ export class Policy {
   }
 
   /**
-   * Whether a page repeats a write that it sends whenever it is open. The limit of writes counts it once.
-   * What a click sends, or a person in the window of the State, is not learned here, so that pressing a button again counts again.
+   * What a write is known by if a page may repeat it whenever it is open. The limit of writes counts such a one once.
+   * `learn` when the page sent it on its own. What a click sends always counts, so that pressing a button again counts again.
+   * What a person in the window sends is not learned either, but the page goes on asking for news while they work.
    */
-  isRoutine(state: string, how: string, classified: Classified, like: () => string): boolean {
-    if (classified.kinds.size !== 1 || !classified.kinds.has("write") || classified.signsOut) return false;
-    const key = `${state} ${like()}`;
-    if (this.routine.has(key)) return true;
-    if (OPENS.has(how)) this.routine.add(key);
-    return false;
+  routineOf(state: string, how: string, classified: Classified, like: () => string): Routine | undefined {
+    if (classified.kinds.size !== 1 || !classified.kinds.has("write") || classified.signsOut || ACTS.test(how)) return undefined;
+    return { key: `${state} ${like()}`, learn: OPENS.has(how) };
   }
 
   /**
@@ -223,12 +228,12 @@ export class Policy {
    * A page without its files shows nothing, so a file waits as long as it takes. So does what a sign-in host gets,
    * unless that host itself asks for a long wait: a person may be looking at the page.
    */
-  async spend(classified: Classified, held: () => string | undefined, url: URL, kind: "request" | "file" | "sign-in" = "request", isRoutine = false): Promise<string | undefined> {
+  async spend(classified: Classified, held: () => string | undefined, url: URL, kind: "request" | "file" | "sign-in" = "request", routine?: Routine): Promise<string | undefined> {
     const { limits } = this.config;
     const host = bare(url.hostname);
     const budgets = this.budgetsOf(host, kind === "sign-in");
     const counts = kind === "request";
-    const writes = counts && !isRoutine && !classified.kinds.has("read");
+    const writes = counts && !(routine && this.routine.has(routine.key)) && !classified.kinds.has("read");
     const windows = [...(counts ? this.recent : kind === "file" ? this.recentFiles : []), ...budgets.flatMap((b) => [...b.all, ...(kind === "file" ? b.files : [])])];
     const deadline = Date.now() + 20_000;
     /** The budgets whose files let this request go first. */
@@ -267,6 +272,8 @@ export class Policy {
     if (kind === "file") this.used.files++;
     if (counts) this.used.total++;
     if (writes) this.used.writes++;
+    // Only now, since one that was refused has not counted yet.
+    if (writes && routine?.learn) this.routine.add(routine.key);
     return undefined;
   }
 

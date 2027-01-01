@@ -59,6 +59,8 @@ export type Sent = { status: number; headers: Record<string, string>; body: Buff
 interface Frontier {
   queue: string[];
   seen: Set<string>;
+  /** Left out, and told once. A link can still lead there. */
+  held: Set<string>;
   /** How many pages of a kind were opened: with the same parameters, and at the same path. */
   opened: Map<string, number>;
 }
@@ -474,7 +476,7 @@ export class Constructor {
     // The last fixed part of the path. An unknown beginning makes the template shorter than the path.
     const fixed = template.findLastIndex((s) => s && !s.includes("{"));
     const at = fixed < 0 ? -1 : fixed + segments.length - template.length;
-    if (at < 0) return "";
+    if (at < 0 && !chosen) return "";
     const madeUp = `no-such-${randomBytes(4).toString("hex")}`;
     // Where a parameter chooses, every value of it has the same path.
     const beside = new URL(url);
@@ -510,7 +512,7 @@ export class Constructor {
   async crawl(state: string, maxPages: number, start?: string): Promise<Crawled> {
     const runtime = this.runtime(state);
     const { session } = runtime;
-    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), opened: new Map() });
+    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map() });
     const notOpened: Crawled["notOpened"] = [];
     const add = (address: string, onlyInScripts = false) => {
       const url = withoutAnchor(new URL(address, this.origin));
@@ -518,7 +520,7 @@ export class Constructor {
       if (frontier.seen.has(url.href) || !this.policy.isTarget(url) || /\{/.test(decode(url.pathname + url.hash))) return;
       frontier.seen.add(url.href);
       if (/\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|pdf|zip|csv|xlsx?|docx?|mp[34])$/i.test(url.pathname)) return;
-      let { action, rule, signsOut } = this.checkRules("GET", url.href, {}, "");
+      let { action, rule, signsOut, operations } = this.checkRules("GET", url.href, {}, "");
       // The proxy never sees a route such as #/logout, and the page may carry it out without a request.
       if (action === "allow" && route !== undefined) ({ action, rule, signsOut } = this.checkRoute(url.origin, route));
       if (action !== "allow") {
@@ -528,6 +530,13 @@ export class Constructor {
       }
       // Scripts name the address that ends the session more often than any other. While approvals are off, no rule holds a link to it.
       if (this.policy.protections.signOut && (onlyInScripts || !this.policy.protections.approvals) && (signsOut || SIGN_OUT.test(decode(url.pathname + url.search + url.hash)))) return void notOpened.push({ url: url.href, why: "it looks like a sign-out" });
+      // Nobody offers it as a link, and `?action=host.delete` may do it on a GET too. Once a page links to it, it is opened.
+      if (this.policy.protections.readOnlyCrawl && onlyInScripts && operations.length) {
+        frontier.seen.delete(url.href);
+        if (!frontier.held.has(url.href)) notOpened.push({ url: url.href, why: "only a script names it, and it may do more than show a page" });
+        frontier.held.add(url.href);
+        return;
+      }
       frontier.queue.push(url.href);
     };
     return session.use("crawl", async () => {
