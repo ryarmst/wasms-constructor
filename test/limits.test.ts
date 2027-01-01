@@ -152,6 +152,9 @@ describe("writes that pages send when they are only opened", () => {
     await send("browser_click", "/buy", '{"item":1}');
     expect(await send("browser_click", "/buy", '{"item":1}')).toBe("limit of 3 writes reached");
     expect(await send("page", "/rpc", '{"jsonrpc":"2.0","method":"zabbix.status","params":{},"id":99}')).toBeUndefined();
+    // A person who clicks in the window.
+    expect(await send("person", "/buy", '{"item":1}')).toBe("limit of 3 writes reached");
+    expect(await send("person", "/buy", '{"item":1}')).toBe("limit of 3 writes reached");
   });
 });
 

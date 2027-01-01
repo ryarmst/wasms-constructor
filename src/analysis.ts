@@ -1,5 +1,6 @@
 // Turns scripts and recorded traffic into leads. Sends nothing.
 import { classify, effectiveMethod, normaliseField } from "./classify.js";
+import type { ReadConfig } from "./config.js";
 import { csrfFacts, type CsrfFacts } from "./csrf.js";
 import { extractScripts, scriptKey, type Call, type Extracted, type Position } from "./js/index.js";
 import { originalPosition, parseSourceMap } from "./js/sourcemap.js";
@@ -36,9 +37,9 @@ export interface Analysis {
 }
 
 /** What a request was, for leads. */
-export function factsOf(e: Exchange) {
+export function factsOf(e: Exchange, reads?: readonly ReadConfig[]) {
   const headers = Object.fromEntries(e.requestHeaders.map((h) => [h.name.toLowerCase(), h.value]));
-  return classify({ method: e.method, url: new URL(e.url), headers, body: e.requestBody ?? Buffer.alloc(0) });
+  return classify({ method: e.method, url: new URL(e.url), headers, body: e.requestBody ?? Buffer.alloc(0) }, reads);
 }
 
 /** How much of them is read. */
@@ -86,7 +87,7 @@ function scriptsInPages(exchanges: Exchange[]): { scripts: KnownScript[]; skippe
   return { scripts: [...found.values()], skipped };
 }
 
-export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchange[]; origin: string; isTarget: (url: URL) => boolean; leads: Leads; within?: number; routeBase?: string | undefined }): Promise<Analysis> {
+export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchange[]; origin: string; isTarget: (url: URL) => boolean; leads: Leads; reads?: readonly ReadConfig[]; within?: number; routeBase?: string | undefined }): Promise<Analysis> {
   const { exchanges, origin, isTarget, leads } = input;
   const inPages = scriptsInPages(exchanges.filter((e) => isTarget(new URL(e.url))));
   const scripts = [...input.scripts, ...inPages.scripts];
@@ -168,7 +169,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const lead of leads.all) {
     if (lead.kind !== "request" || !(lead.body.length + lead.query.length)) continue;
     const re = pattern(lead);
-    const same = real.filter((e) => effectiveMethod(factsOf(e)) === lead.method && isChosen(lead, new URL(e.url), factsOf(e).actions) && re.test(lead.baseUnknown ? new URL(e.url).pathname : e.url.split(/[?#]/)[0]!));
+    const same = real.filter((e) => effectiveMethod(factsOf(e)) === lead.method && isChosen(lead, new URL(e.url), factsOf(e).chosen) && re.test(lead.baseUnknown ? new URL(e.url).pathname : e.url.split(/[?#]/)[0]!));
     if (!same.length) continue;
     const sent = new Set(same.flatMap((e) => [...factsOf(e).fields]));
     const missing = (names: string[]) => names.filter((n) => !sent.has(normaliseField(n.split(".").at(-1)!)));
@@ -178,7 +179,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
   for (const e of exchanges) {
     if (!e.response) continue;
     const facts = factsOf(e);
-    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations, actions: facts.actions });
+    leads.observe({ id: e.id, state: e.state || "the recording", method: effectiveMethod(facts), url: e.url, status: e.response.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen });
   }
   const ours = exchanges.filter((e) => isTarget(new URL(e.url)));
 
@@ -194,7 +195,7 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
     },
     secrets: found.secrets.map((s) => ({ type: s.type, shown: s.shown, where: where(s.at) })),
     hosts: [...hosts],
-    csrf: csrfFacts(ours, (e) => !factsOf(e).kinds.has("read")),
+    csrf: csrfFacts(ours, (e) => !factsOf(e, input.reads).kinds.has("read")),
     unresolved: found.unresolved.map((u) => ({ what: u.what, excerpt: u.excerpt, where: where(u.at) })),
     // What stands in an attribute is not always a script.
     skipped: [...found.skipped.filter((s) => !(s.script.includes("#script-") && /parse/.test(s.why))), ...inPages.skipped],

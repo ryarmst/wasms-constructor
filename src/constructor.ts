@@ -161,7 +161,7 @@ export class Constructor {
       const url = new URL(e.url);
       if (!this.policy.isTarget(url)) return;
       const facts = factsOf(e);
-      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations, actions: facts.actions });
+      this.leads.observe({ id: e.id, state: e.state, method: effectiveMethod(facts), url: e.url, status: e.response!.status, type: typeOf(e), operations: facts.operations, chosen: facts.chosen });
       if (/html/i.test(typeOf(e)) && e.response!.body?.length) {
         const token = pageToken(e.response!.body.toString("utf8"));
         // Not with `runtime`, which refuses while the run is paused. What was under way still arrives then.
@@ -171,7 +171,7 @@ export class Constructor {
       }
     };
     // A limit or a crawl refuses for the moment, and says nothing about the request.
-    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the run is ending|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [] }, r.rule));
+    this.policy.onRefuse = (r, facts) => void (/^(limit of|the State is read-only|out of scope: the engagement ended|the secret |the run is paused|the run is ending|the session of this State is lent)/.test(r.rule) || this.leads.refused({ method: facts ? effectiveMethod(facts) : r.method, url: r.url, operations: facts?.operations ?? [], chosen: facts?.chosen ?? [] }, r.rule));
     this.people = new PersonRequests(this.recorder, options.tell);
     this.loans = new Loans(this.lender());
     this.dialer = new Dialer(
@@ -461,7 +461,7 @@ export class Constructor {
       const { used, result } = await once();
       // A request from the page may have replaced the session while this one was on its way.
       if ("status" in result && result.status === 401 && isRead && !named && used !== `${session.tokens.get(url.origin)} ${await cookies()}`) return (await once()).result;
-      if (lead && isRead && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
+      if (lead && isRead && !facts.declared && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
       return "status" in result && notes.length ? { ...result, note: notes.join("\n") } : result;
     });
   }
@@ -645,7 +645,7 @@ export class Constructor {
       return { url: s.url, states: s.states, source: readFileSync(this.recorder.scriptFile(s.hash, "js"), "utf8"), ...(existsSync(map) ? { map: readFileSync(map, "utf8") } : {}) };
     });
     const recorded = Map.groupBy(this.recorder.exchanges(true), (e) => (/^ws/.test(e.url) ? "sockets" : "requests"));
-    const found = await analyze({ scripts, exchanges: recorded.get("requests") ?? [], origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, routeBase: this.routeBase });
+    const found = await analyze({ scripts, exchanges: recorded.get("requests") ?? [], origin: this.origin, isTarget: (u) => this.policy.isTarget(u), leads: this.leads, reads: this.config.reads, routeBase: this.routeBase });
     for (const [address, state] of this.routes) this.leads.opened(address, state);
     // A script that names the WebSocket may have been read after it opened.
     for (const e of recorded.get("sockets") ?? []) if (this.policy.isTarget(new URL(e.url))) this.leads.observe({ id: e.id, state: e.state || "the recording", method: e.method, url: e.url, status: e.response!.status, type: typeOf(e), operations: [] });

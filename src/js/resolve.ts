@@ -450,7 +450,7 @@ export class Resolver {
         }
         if (callee.type === "MemberExpression") {
           if (name === "concat") return join([go(callee.object), ...args.map((a: Node) => go(a))]);
-          if (/^(toString|trim|toLocaleLowerCase|valueOf|href)$/.test(name) || (/^get(Url|URL|Href)$/.test(name) && !args.length && this.isAddressOf(callee.object))) return go(callee.object);
+          if (/^(toString|trim|toLocaleLowerCase|valueOf|href)$/.test(name) || (/^get(Url|URL|Href)$/.test(name) && !args.length && this.isAddressOf(callee.object) && !this.hasOwn(callee, env, depth))) return go(callee.object);
           if (name === "toUpperCase" || name === "toLowerCase") return go(callee.object).map((t) => t.map((p) => (typeof p === "string" ? (name === "toUpperCase" ? p.toUpperCase() : p.toLowerCase()) : p)));
           if (name === "replace" && args[0]?.type === "Literal" && typeof args[0].value === "string") return join([go(callee.object).map((t) => t.flatMap((p) => (typeof p === "string" && p.includes(args[0].value) ? [p.slice(0, p.indexOf(args[0].value)), { name: args[0].value.replace(/\W/g, "") || "value" }, p.slice(p.indexOf(args[0].value) + args[0].value.length)] : [p])))]);
           if (name === "replace") return go(callee.object);
@@ -465,7 +465,7 @@ export class Resolver {
         break;
       }
       case "MemberExpression":
-        if (keyName(node) === "href" && this.isAddressOf(node.object)) return go(node.object);
+        if (keyName(node) === "href" && this.isAddressOf(node.object) && !this.hasOwn(node, env, depth)) return go(node.object);
         // The page's own origin.
         if (/^(origin|protocol|host|hostname|port|pathname|href)$/.test(keyName(node) ?? "") && /(^|\.)location$/.test(nameOfPath(node.object))) return [[""]];
         break;
@@ -503,6 +503,11 @@ export class Resolver {
     const binding = node.type === "Identifier" ? lookup(node.scope, node.name) : undefined;
     // A function that is given one. Who calls it says which.
     return Boolean(binding && (binding.param || binding.defs.some(isAddress)));
+  }
+
+  /** Whether what a function was given has such a member itself, as in `open({ href: "/x" })`. Then it is no address object. */
+  private hasOwn(member: Node, env: Env, depth: number): boolean {
+    return this.follow(member, env, depth + 1).some((r) => r.node !== member);
   }
 
   /** The parameters of an object as `a=1&b={b}`. */

@@ -305,7 +305,7 @@ limits:
     api.example.com: { perSecond: 1, perMinute: 30 }
 ```
 
-A write that a page sends when it is only opened, such as a question for news every minute, counts once toward `writes` for each State. Every repetition still counts toward `total`. What follows a click counts each time.
+A write that a page sends when it is only opened, such as a question for news every minute, counts once toward `writes` for each State. Every repetition still counts toward `total`. What a click sends counts each time, and so does what a person sends in the window.
 
 Files leave a quarter of each minute to other requests, and a request goes before the files that wait for the same second. Files still wait as long as they take, so pages load slowly: with 30 requests a minute, a page with 50 files needs about two minutes. The files of a page that was left are forgotten. A sign-in host counts only if `hosts` names it. Write a host without its port. One that is not in the scope is an error, unless `unlistedAssets` lets pages ask for others.
 
@@ -323,7 +323,7 @@ The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is t
 | `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
 
-Some applications have one address for everything and a parameter that chooses, such as `/index.php?action=order.edit`. Each fixed value of such a parameter is a lead of its own. The names that count are in `src/dispatch.ts`, for example `action`, `page`, `do` and `cmd`. Rules with `operation` see the values too.
+Some applications have one address for everything and a parameter that chooses, such as `/index.php?action=order.edit`. Each fixed value of such a parameter is a lead of its own. The names that count are in `src/dispatch.ts`, for example `action`, `page`, `do` and `cmd`. Rules with `operation` see the values of `action`, `act`, `do`, `op`, `operation`, `cmd`, `command`, `task` and `method`.
 
 `analyze` also works on a recording from any tool, without sending anything:
 

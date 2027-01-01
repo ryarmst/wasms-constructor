@@ -83,6 +83,14 @@ it("holds an exclusion by operation also for requests that the engagement calls 
   expect([why('{"jsonrpc":"2.0","method":"host.get"}'), why('{"jsonrpc":"2.0","method":"card.get"}'), why('{"m":"card.get"}')]).toEqual([undefined, "bank", "bank"]);
 });
 
+it("leaves out one action of an address by `url`, and the whole address by `operation`", () => {
+  const why = (exclusion: string, action: string) => verdict(new Scope(scoped(`${X}, exclude: [{ ${exclusion}, reason: no }]`)), `https://x.example/z.php?action=${action}`);
+  const byUrl = 'url: "/z[.]php[?](.*&)?action=host[.]delete(&|$)"';
+  expect([why(byUrl, "host.delete"), why(byUrl, "host.list")]).toEqual(["no", undefined]);
+  const byName = 'path: "^/z[.]php$", operation: "^host[.]delete$"';
+  expect([why(byName, "host.delete"), why(byName, "host.list")]).toEqual(["no", "no"]);
+});
+
 describe("exclusions of a model", () => {
   const model = (exclusions: Exclusion[]) => new Scope(scoped(X), exclusions);
 

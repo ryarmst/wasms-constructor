@@ -7,9 +7,11 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyze } from "../src/analysis.js";
+import { classify } from "../src/classify.js";
 import type { Constructor } from "../src/constructor.js";
 import { listen } from "../src/http.js";
 import { generalise, Leads, pattern } from "../src/leads.js";
+import type { Exchange } from "../src/recorder.js";
 import { readResponse } from "../src/responses.js";
 import { config, started, testServer, type TestServer } from "./app.js";
 
@@ -193,8 +195,14 @@ describe("leads", () => {
     leads.observe({ ...seen, url: "http://a/z.php?action=host.edit&id=4" });
     expect(status()).toEqual(["edit", "any"]);
     // A form can name the operation in its body.
-    leads.observe({ ...seen, url: "http://a/z.php", actions: ["host.delete"] });
+    const sent = (body: string) => classify({ method: "POST", url: new URL("http://a/z.php"), headers: { "content-type": "application/x-www-form-urlencoded" }, body: Buffer.from(body) }).chosen;
+    leads.observe({ ...seen, url: "http://a/z.php", chosen: sent("action=host.delete&id=4") });
     expect(status()).toEqual(["edit", "del", "any"]);
+    const users = add("http://a/z.php?page=users");
+    leads.refused({ ...seen, url: "http://a/z.php", chosen: sent("page=hosts") }, "no");
+    expect(leads.get(users).status).toBe("open");
+    leads.refused({ ...seen, url: "http://a/z.php", chosen: sent("page=users") }, "no");
+    expect(leads.get(users).status).toBe("blocked");
     const html = '<form method="post" action="/z.php"><input type="hidden" name="action" value="user.update"><input name="action_note" value="x"></form><form method="post" action="/maps.php"><button name="action" value="map.export">E</button><button name="action" value="map.delete">D</button></form><a href="/z.php?action=user.list&page=2&sort=name">x</a><button data-url="/z.php?action=user.csv" data-other="a?b">x</button>';
     expect(readResponse("http://a/", "text/html", html, () => true).map((l) => `${l.method} ${l.url}`)).toEqual(["GET http://a/z.php?action=user.list", "undefined http://a/z.php?action=user.csv", "POST http://a/z.php?action=user.update", "POST http://a/maps.php?action=map.export", "POST http://a/maps.php?action=map.delete"]);
   });
@@ -210,6 +218,12 @@ describe("leads", () => {
     leads.observe({ ...seen, status: 400, type: "application/json" });
     expect(leads.get(lead.id).status).toBe("confirmed");
   });
+});
+
+it("does not take a read for a write without a token", async () => {
+  const exchange = (path: string) => ({ id: path, state: "Alice", by: "page", how: "page", scope: "", started: 0, method: "POST", url: `http://a${path}`, requestHeaders: [], response: { status: 200, headers: [] } }) as unknown as Exchange;
+  const { csrf } = await analyze({ scripts: [], exchanges: [exchange("/poll"), exchange("/save")], origin: "http://a", isTarget: () => true, leads: new Leads(mkdtempSync(join(tmpdir(), "leads-"))), reads: [{ path: "^/poll$" }] });
+  expect(csrf.without).toEqual([{ request: "POST /save", status: 200 }]);
 });
 
 describe("scripts that stand in pages", () => {

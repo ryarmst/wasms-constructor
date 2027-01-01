@@ -1,6 +1,7 @@
 // What a request does, as far as its method and body show it.
 import { createHash } from "node:crypto";
 import type { ReadConfig } from "./config.js";
+import { chooses } from "./dispatch.js";
 import { pathForms } from "./rules.js";
 import { Kind, parse as parseGraphQL, visit, type SelectionSetNode } from "graphql";
 
@@ -22,6 +23,8 @@ export interface Classified {
   operations: string[];
   /** Values of parameters such as `action`, with which applications choose between operations at one address. */
   actions: string[];
+  /** What its address and its body choose, as `name=value`. See dispatch.ts. */
+  chosen: string[];
   /** The request's own method and the ones it asks the server to use instead. */
   methods: string[];
   /** Normalised names of every member, form field, argument and element. See normaliseField. */
@@ -94,6 +97,7 @@ class Reader {
   methods: string[] = [];
   /** What a parameter such as `action` asks for. */
   actions: string[] = [];
+  chosen: string[] = [];
   /** Hashes of the documents that were read, and of those that were only named. */
   private readonly texts = new Set<string>();
   private readonly persisted: string[] = [];
@@ -120,6 +124,7 @@ class Reader {
   /** A parameter of the address or a field of a form. */
   param(name: string, value: string, graphqlPath: boolean) {
     if (ACTION.test(name.toLowerCase())) this.actions.push(value.slice(0, 200));
+    if (chooses(name, value)) this.chosen.push(`${name}=${value}`);
     const parsed = name === "variables" || name === "extensions" ? tryJson(value) : value;
     if (parsed === undefined && graphqlPath) this.cannotRead(`GraphQL ${name} that do not parse`);
     this.part(name, parsed);
@@ -203,6 +208,7 @@ class Reader {
     for (const [name, v] of Object.entries(object)) {
       this.field(name);
       if (request && typeof v === "string" && ACTION.test(name.toLowerCase())) this.actions.push(v.slice(0, 200));
+      if (request && typeof v === "string" && chooses(name, v)) this.chosen.push(`${name}=${v}`);
       this.json(v, onGraphQLPath, false, depth + 1);
     }
   }
@@ -344,7 +350,7 @@ function result(reader: Reader, kinds: Set<RequestKind>, method: string, path = 
   if (kinds.has("write") && [...paths, ...names].some(namesDeletion)) kinds.add("destructive");
   if (reader.opaque) kinds.add("opaque");
   if (kinds.size > 1) kinds.delete("read");
-  return { kinds, operations: [...new Set(reader.operations)], actions: [...new Set(reader.actions)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, names) ? { signsOut: true as const } : {}), ...(reader.opaque ? { opaque: reader.opaque } : {}) };
+  return { kinds, operations: [...new Set(reader.operations)], actions: [...new Set(reader.actions)], chosen: [...new Set(reader.chosen)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, names) ? { signsOut: true as const } : {}), ...(reader.opaque ? { opaque: reader.opaque } : {}) };
 }
 
 /** `reads` are the requests that the engagement calls reads. */

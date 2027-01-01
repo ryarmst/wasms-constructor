@@ -270,7 +270,7 @@ scope:
 - `paths` are matched from the first character of the path on, so `/portal/` does not cover `/x/portal/`.
 - Paths are compared in every form a server may read them, as the rules do. A request is in scope only if all forms are, and excluded if any form is.
 - An exclusion needs a `path` or a `url`, which is matched against the whole address. It can also name a `method`, also when a header or field overrides the method. When several are given, all have to match. It holds for asset and sign-in hosts too.
-- An exclusion by operation covers GraphQL operations and the fields they ask for, SOAP operations and JSON-RPC methods. At that address, a request that cannot be read, or that writes and names no operation, is refused as well, because it may be that operation.
+- An exclusion by operation covers GraphQL operations and the fields they ask for, SOAP operations and JSON-RPC methods. At that address, a request that cannot be read, or that writes and names no operation, is refused as well, because it may be that operation. A value such as `action=host.delete` does not count as a name here. An operation in an exclusion therefore closes the whole address of an application that has one for everything. To leave out a single action, name it with `url`, or with a rule that refuses it.
 - Scope holds during a sign-in and in a person's own window. The login page and its scripts must therefore be inside it, which `up` checks before it starts.
 - Every log entry and context file names the scope by a hash of its content, so a reader can tell under which scope an exchange was sent.
 
@@ -327,7 +327,7 @@ The constructor also listens to the application. After a `429` it leaves that ho
 
 The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A script or style without the name of a file is kept when the application calls it `public`. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
 
-Pages that ask for news send the same write again and again. In the trial with Zabbix they used at least 88 of 150 writes. A write that a page sends while it is only being opened therefore counts once. It is recognised without its token and the number of the call. A write that follows a click is never learned as such, so that pressing a button many times still reaches the limit.
+Pages that ask for news send the same write again and again. In the trial with Zabbix they used at least 88 of 150 writes. A write that a page sends while it is only being opened therefore counts once. It is recognised without its token and the number of the call. What is sent during a click, or by a person in the window, is not learned as such, so that pressing a button many times still reaches the limit. A write that a page sends later, when the click is already answered, looks like one of its own.
 
 A request can wait for a limit. The lent session, the pause, the end of the engagement and the read-only crawl are therefore checked again at the moment it is sent.
 

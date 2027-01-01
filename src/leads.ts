@@ -45,7 +45,7 @@ export interface Seen {
   type: string;
   operations: string[];
   /** See `Classified`. */
-  actions?: string[];
+  chosen?: string[];
 }
 
 const gaps = (s: string) => s.replace(/\{[^}]*\}/g, "{}");
@@ -63,9 +63,9 @@ export function pattern(lead: Pick<Lead, "url" | "baseUnknown">): RegExp {
 }
 
 /** Whether a request chooses what a lead does, such as `?action=orders`. A form may send it in its body. */
-export function isChosen(lead: Pick<Lead, "url">, url: URL, actions: readonly string[] = []): boolean {
+export function isChosen(lead: Pick<Lead, "url">, url: URL, chosen: readonly string[] = []): boolean {
   const own = chosenIn(url.searchParams);
-  return chosenBy(lead.url).every((c) => own.includes(c) || actions.includes(c.slice(c.indexOf("=") + 1)));
+  return chosenBy(lead.url).every((c) => own.includes(c) || chosen.includes(c));
 }
 
 /** `/orders/1042/lines` and `/orders/7/lines` are one kind of page. */
@@ -157,7 +157,7 @@ export class Leads {
     if (status !== "open") this.settle(moved.id, status, by);
   }
 
-  private matching(seen: Pick<Seen, "method" | "url" | "operations" | "actions">): Lead[] {
+  private matching(seen: Pick<Seen, "method" | "url" | "operations" | "chosen">): Lead[] {
     const url = new URL(asHttp(seen.url));
     const { origin, pathname } = url;
     const route = routeOf(url) === undefined ? "" : url.hash.split("?")[0]!;
@@ -165,7 +165,7 @@ export class Leads {
       if (l.kind === "operation") return seen.operations.includes(l.operation ?? "");
       if (l.kind === "fields") return false;
       if (l.method && l.method !== seen.method) return false;
-      if (!isChosen(l, url, seen.actions)) return false;
+      if (!isChosen(l, url, seen.chosen)) return false;
       let re = this.patterns.get(l.id);
       if (!re) this.patterns.set(l.id, (re = pattern(l)));
       return re.test(l.baseUnknown ? pathname : origin + pathname + route);
@@ -201,7 +201,7 @@ export class Leads {
     return shortest(this.all.map((l) => (l.kind === "page" && l.url.startsWith(`${origin}/`) ? routeBaseOf(l.url) : undefined)));
   }
 
-  refused(seen: Pick<Seen, "method" | "url" | "operations" | "actions">, rule: string) {
+  refused(seen: Pick<Seen, "method" | "url" | "operations" | "chosen">, rule: string) {
     for (const lead of this.matching(seen)) if (lead.status === "open") this.settle(lead.id, "blocked", /^(out of scope|excluded)/.test(rule) ? rule : `rule: ${rule}`);
   }
 }

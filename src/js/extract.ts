@@ -742,7 +742,7 @@ class Extraction {
   /** Whether a call gives a parameter that chooses an operation a fixed value. */
   private choosesIn({ type, callee, arguments: args }: Node): boolean {
     if (type !== "CallExpression") return false;
-    const fixed = (name: unknown, value: Node) => typeof name === "string" && chooses(name, value?.type === "Literal" ? String(value.value) : "") ;
+    const fixed = (name: unknown, value: Node) => typeof name === "string" && chooses(name, value?.type === "Literal" ? String(value.value) : "");
     const name = (callee.type === "MemberExpression" ? keyName(callee) : callee.name) ?? "";
     if (args.length === 2 && ADDS_PARAM.test(name)) return fixed(args[0].value, args[1]);
     return /(url|uri|href|link)$/i.test(name) && args[0]?.type === "ObjectExpression" && args[0].properties.some((p: Node) => p.type === "Property" && fixed(keyName(p), p.value));

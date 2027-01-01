@@ -227,7 +227,7 @@ export class StateProxy {
       }
       headers[state.config.header.toLowerCase()] = value;
     }
-    const isRoutine = !call && !signingIn && sent !== undefined && policy.isRoutine(state.name, state.how, classified, () => likeness(r.method, url, sent, first(r.headers["content-type"])));
+    const isRoutine = !call && !signingIn && sent !== undefined && policy.isRoutine(state.name, state.window ? "person" : state.how, classified, () => likeness(r.method, url, sent, first(r.headers["content-type"])));
     const limit = await spend(classified, () => state.held(classified, { url, isCheck: call?.check === true }), isFile ? "file" : "request", isRoutine);
     if (limit) {
       permit.undo();

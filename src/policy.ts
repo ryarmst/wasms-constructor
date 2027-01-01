@@ -31,15 +31,15 @@ const looksLikeAsset = (url: URL, method: string, destination: string) => method
 export const PAUSED = "the run is paused";
 export const outsideOf = (v: ScopeVerdict) => `${v.layer === "model" ? "excluded by the model" : "out of scope"}: ${v.why}`;
 
-/** What was going on when a page sent something without being asked to. */
+/** What a State does while a page sends something that nobody asked for: nothing, or opening a page. */
 const OPENS = new Set(["page", "browser_navigate", "crawl"]);
 
 export class Policy {
   readonly refusals: Refusal[] = [];
   readonly refusedHosts = new Map<string, number>();
-  /** `files` were sent and `cached` were not. Neither counts against a limit. */
   /** Writes that pages send when they are only opened, by State, such as a question for news. */
   private readonly routine = new Set<string>();
+  /** `files` were sent and `cached` were not. Neither counts against a limit. */
   readonly used = { total: 0, writes: 0, files: 0, cached: 0 };
   scope: Scope;
   /** The rules of this run. They begin as those of the configuration, which is never rewritten. */
@@ -207,7 +207,7 @@ export class Policy {
 
   /**
    * Whether a page repeats a write that it sends whenever it is open. The limit of writes counts it once.
-   * What follows a click is never learned here, so that pressing a button again counts again.
+   * What a click sends, or a person in the window of the State, is not learned here, so that pressing a button again counts again.
    */
   isRoutine(state: string, how: string, classified: Classified, like: () => string): boolean {
     if (classified.kinds.size !== 1 || !classified.kinds.has("write") || classified.signsOut) return false;
