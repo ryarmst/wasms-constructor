@@ -14,7 +14,7 @@ const MEMORY_MB = 3072;
  */
 export function extractScripts(scripts: Script[], within = 60_000): Promise<Extracted> {
   return new Promise((done, fail) => {
-    const worker = new Worker(WORKER, { workerData: { scripts, within }, resourceLimits: { maxOldGenerationSizeMb: MEMORY_MB } });
+    const worker = new Worker(WORKER, { workerData: { scripts, within }, resourceLimits: { maxOldGenerationSizeMb: MEMORY_MB, maxYoungGenerationSizeMb: 256 } });
     const timer = setTimeout(() => {
       void worker.terminate();
       fail(new Error("reading the scripts took too long"));

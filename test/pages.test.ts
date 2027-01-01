@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Analysis } from "../src/analysis.js";
 import { goTo } from "../src/browser.js";
 import type { Constructor } from "../src/constructor.js";
 import { addToken, cookieHeader, crlf, hasToken, pageToken } from "../src/csrf.js";
@@ -117,6 +118,86 @@ describe("a crawl", () => {
   });
 });
 
+describe("a crawl of an application with many projects", () => {
+  let site: Server;
+  let forge: Constructor;
+  let at: string;
+  const KINDS = ["tree/main", "commits/main", "issues", "wiki", "settings/ci", "members"];
+  beforeAll(async () => {
+    site = createServer((request, response) => {
+      const path = request.url!.split("?")[0]!;
+      const page = (links: string[]) => void response.writeHead(200, { "content-type": "text/html" }).end(`<title>${path}</title>${links.map((l) => `<a href="${l}">x</a>`).join("")}`);
+      if (path.startsWith("/docs/")) return void response.writeHead(302, { location: `http://docs.elsewhere.test${path}` }).end();
+      if (path === "/old") return void response.writeHead(302, { location: "/teams" }).end();
+      if (path === "/") return page([..."abcdef"].map((x) => `/docs/${x}`).concat([..."abcdef"].map((x) => `/team/project-${x}`), "/old", "/teams"));
+      const project = /^\/team\/project-\w/.exec(path)?.[0];
+      page(project ? KINDS.map((k) => `${project}/-/${k}`) : []);
+    });
+    await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+    at = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+    forge = await started(config({ origin: at } as TestServer, "", "states: [{ name: Anonymous }, { name: Max }]"));
+  });
+  afterAll(async () => {
+    await forge?.stop();
+    site?.closeAllConnections();
+    await new Promise((done) => site?.close(done));
+  });
+
+  it("opens every kind of page before the same kinds of the next project, and help that leads elsewhere last", async () => {
+    const { pages, notOpened, waiting, fresh } = await forge.crawl("Anonymous", 15);
+    const paths = pages.map((p) => p.url.slice(at.length));
+    for (const kind of KINDS) expect(paths.filter((p) => p.endsWith(`/-/${kind}`)).length, kind).toBeGreaterThan(0);
+    // After three that left, the rest wait until nothing else does.
+    expect(notOpened).toEqual(["a", "b", "c"].map((x) => ({ url: `${at}/docs/${x}`, why: "it leads to http://docs.elsewhere.test, which is not in the scope" })));
+    // One of the two is a redirect to the other.
+    expect(paths.filter((p) => p === "/teams")).toHaveLength(1);
+    expect(waiting).toBeGreaterThan(0);
+    expect(fresh).toBe(0);
+  });
+
+  it("opens the page it was told to first, also one that waits or was opened", async () => {
+    const first = async (start: string) => (await forge.crawl("Max", 1, start)).pages.map((p) => p.url.slice(at.length));
+    expect(await first("/")).toEqual(["/"]);
+    expect(await first("/team/project-e/-/settings/ci")).toEqual(["/team/project-e/-/settings/ci"]);
+    expect(await first("/team/project-c")).toEqual(["/team/project-c"]);
+    expect(await first("/team/project-c")).toEqual(["/team/project-c"]);
+  });
+
+  it("hands over an analysis that took longer than the call that began it", async () => {
+    const ends: Array<{ done: (a: Analysis) => void; fail: (err: Error) => void }> = [];
+    const run = vi.spyOn(forge as unknown as { runAnalysis: () => Promise<Analysis> }, "runAnalysis").mockImplementation(() => new Promise((done, fail) => ends.push({ done, fail })));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const late = async () => {
+        const answer = forge.analyze("Anonymous");
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(await answer).toBeUndefined();
+      };
+      await late();
+      await late();
+      expect([run.mock.calls.length, forge.analyzing, forge.hasAnalysis]).toEqual([1, true, false]);
+      ends[0]!.done({ added: 7 } as Analysis);
+      await vi.advanceTimersByTimeAsync(0);
+      expect([forge.analyzing, forge.hasAnalysis]).toEqual([false, true]);
+      expect(await forge.analyze("Anonymous")).toEqual({ added: 7 });
+      expect([run.mock.calls.length, forge.hasAnalysis]).toEqual([1, false]);
+      // One that is read at once is not kept, and an error is told as well.
+      const quick = forge.analyze("Anonymous");
+      ends[1]!.done({ added: 1 } as Analysis);
+      expect(await quick).toEqual({ added: 1 });
+      expect(forge.hasAnalysis).toBe(false);
+      await late();
+      ends[2]!.fail(new Error("no memory"));
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(forge.analyze("Anonymous")).rejects.toThrow("no memory");
+      expect([run.mock.calls.length, forge.hasAnalysis]).toEqual([3, false]);
+    } finally {
+      vi.useRealTimers();
+      run.mockRestore();
+    }
+  });
+});
+
 it("takes a form that asks for another method as that method", async () => {
   await c.analyze("Anonymous");
   const found = c.leads.all.filter((l) => l.kind === "request" && l.url.includes("/posts")).map((l) => `${l.method} ${l.url.slice(origin.length)} ${l.sentAs ?? ""}`);
@@ -131,7 +212,7 @@ it("takes a form that asks for another method as that method", async () => {
   // The traffic is read in the same way.
   await c.send({ state: "Anonymous", method: "POST", url: "/posts/7", headers: FORM, body: "_method=patch&title=x" });
   const of = (method: string) => c.leads.all.find((l) => l.kind === "request" && l.method === method && l.url.includes("/posts/"))!;
-  expect([of("PATCH").note, of("DELETE").note]).toEqual(["answered 302 with HTML to Anonymous", undefined]);
+  expect([of("PATCH").note, of("DELETE").note]).toEqual([`answered 302, which leads to ${origin}/, to Anonymous`, undefined]);
   await c.send({ state: "Anonymous", method: "POST", url: "/posts/7", headers: FORM, body: "_method=delete" });
   expect([of("PATCH").status, of("DELETE").status]).toEqual(["open", "blocked"]);
 });

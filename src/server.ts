@@ -127,6 +127,7 @@ export function createServer(c: Constructor): McpServer {
       const counts = Map.groupBy(c.leads.all, (l) => l.status);
       if (counts.size) lines.push("", `Leads: ${[...counts].map(([s, l]) => `${l.length} ${s}`).join(", ")}`);
       if (c.analyzing) lines.push("", "An analysis is running.");
+      if (c.hasAnalysis) lines.push("", "An analysis has ended. Call analyze to read what it found.");
       const seen: string[] = [];
       if (refusals.length) {
         const counts = new Map<string, number>();
@@ -224,12 +225,12 @@ export function createServer(c: Constructor): McpServer {
     const r = await c.crawl(args.state, args.pages, args.start);
     const list = (title: string, items: string[], most: number) => (items.length ? [`${title}:`, ...items.slice(0, most).map((i) => `  ${i}`), ...(items.length > most ? [`  and ${items.length - most} more`] : [])] : []);
     const seen = [...list("Pages", r.pages.map((p) => `${p.status || "route"} ${p.url} ${p.title}`), 60), ...list("Requests that the pages made", r.requests, 60), ...list("Not opened", r.notOpened.map((n) => `${n.url}: ${n.why}`), 20)];
-    return `${r.pages.length} pages opened, ${r.waiting} links waiting.${r.waiting ? " Call crawl again to go on." : ""}\n${fromApplication(seen.join("\n"))}`;
+    return `${r.pages.length} pages opened, ${r.waiting} links waiting${r.waiting ? `, ${r.fresh} of them unlike any page so far` : ""}.${r.fresh ? " Call crawl again to go on." : r.waiting ? " The rest are more pages of known kinds." : ""}\n${fromApplication(seen.join("\n"))}`;
   });
 
   tool("analyze", "Reads the scripts and answers recorded so far, without a model, and adds leads: requests, fields, pages and operations that the traffic does not show. Fetches scripts that were named and not loaded, and source maps, as the given State.", z.object({ state }), async (args) => {
     const result = await c.analyze(args.state);
-    return result ? describeAnalysis(result, c.folder) : "The analysis is still running. Use wait, then call analyze again.";
+    return result ? describeAnalysis(result, c.folder) : "The analysis is still running. Use wait until it has ended, then call analyze again to read what it found.";
   });
 
   tool(

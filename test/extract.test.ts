@@ -106,6 +106,12 @@ describe("pages that a script opens", () => {
   it("does not name a page a second time as a path", () => {
     expect(one("window.open('/reports/daily')").paths).toEqual([]);
   });
+
+  it("reads the parameters in an address that is filled in elsewhere, and keeps it beside a longer one", () => {
+    const r = one("const a = '/api/:version/projects/:id/issues', b = '/api/:version/projects/:id'; fetch(`/api/${v}/projects/${id}/issues/${iid}`); fetch(`/api/${v}/projects/${id}`)");
+    expect(calls(r)).toEqual(["GET /api/{}/projects/{}", "GET /api/{}/projects/{}/issues/{iid}"]);
+    expect(r.paths.map((p) => p.path)).toEqual(["/api/{version}/projects/{id}/issues"]);
+  });
 });
 
 describe("uploads", () => {
