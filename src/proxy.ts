@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
+import { likeness } from "./approvals.js";
 import type { StaticCache } from "./cache.js";
 import { classify, type Classified } from "./classify.js";
-import { bare, outsideOf, PAUSED, type Policy } from "./policy.js";
+import { bare, outsideOf, PAUSED, type Policy, type Routine } from "./policy.js";
 import { pathForms } from "./rules.js";
 import { isScript, type Recorder } from "./recorder.js";
 import { Gate } from "./gate.js";
@@ -161,15 +162,15 @@ export class StateProxy {
 
     const waiting = { gone: false };
     /** A page that was left would otherwise use up the limit with files that nobody waits for. */
-    const spend = async (classified: Classified, held: () => string | undefined, kind: Parameters<Policy["spend"]>[3]) => {
+    const spend = async (classified: Classified, held: () => string | undefined, kind: Parameters<Policy["spend"]>[3], routine?: Routine) => {
       this.waiting.set(r.id, waiting);
-      const limit = await policy.spend(classified, () => (waiting.gone ? GONE : held()), url, kind);
+      const limit = await policy.spend(classified, () => (waiting.gone ? GONE : held()), url, kind, routine);
       this.waiting.delete(r.id);
       if (!limit) this.sent.set(r.id, url);
       return limit;
     };
     const sent = await this.bodyOf(r);
-    const classified = classify({ method: r.method, url, headers: r.headers, body: sent });
+    const classified = classify({ method: r.method, url, headers: r.headers, body: sent }, policy.config.reads);
     known = classified;
     // A file that a page loads as a part of itself, or that `analyze` reads. What the agent asks for by name counts and is always sent.
     const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, destination, classified);
@@ -226,7 +227,8 @@ export class StateProxy {
       }
       headers[state.config.header.toLowerCase()] = value;
     }
-    const limit = await spend(classified, () => state.held(classified, { url, isCheck: call?.check === true }), isFile ? "file" : "request");
+    const routine = call || signingIn || sent === undefined ? undefined : policy.routineOf(state.name, state.window ? "person" : state.how, classified, () => likeness(r.method, url, sent, first(r.headers["content-type"])));
+    const limit = await spend(classified, () => state.held(classified, { url, isCheck: call?.check === true }), isFile ? "file" : "request", routine);
     if (limit) {
       permit.undo();
       return refuse(limit);

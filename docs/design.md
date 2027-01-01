@@ -270,7 +270,7 @@ scope:
 - `paths` are matched from the first character of the path on, so `/portal/` does not cover `/x/portal/`.
 - Paths are compared in every form a server may read them, as the rules do. A request is in scope only if all forms are, and excluded if any form is.
 - An exclusion needs a `path` or a `url`, which is matched against the whole address. It can also name a `method`, also when a header or field overrides the method. When several are given, all have to match. It holds for asset and sign-in hosts too.
-- An exclusion by operation covers GraphQL operations and the fields they ask for, SOAP operations and JSON-RPC methods. At that address, a request that cannot be read, or that writes and names no operation, is refused as well, because it may be that operation.
+- An exclusion by operation covers GraphQL operations and the fields they ask for, SOAP operations and JSON-RPC methods. At that address, a request that cannot be read, or that writes and names no operation, is refused as well, because it may be that operation. A value such as `action=host.delete` does not count as a name here. An operation in an exclusion therefore closes the whole address of an application that has one for everything. To leave out a single action, name it with `url`, or with a rule that refuses it.
 - Scope holds during a sign-in and in a person's own window. The login page and its scripts must therefore be inside it, which `up` checks before it starts.
 - Every log entry and context file names the scope by a hash of its content, so a reader can tell under which scope an exchange was sent.
 
@@ -325,7 +325,9 @@ A program that limits every request needs one limit for both. `limits.all` holds
 
 The constructor also listens to the application. After a `429` it leaves that host alone for as long as `Retry-After` says. A `503` counts only with that header, or when it comes three times in a row, because it can be about a single request. The wait is at most an hour, so that a wrong header does not end the run.
 
-The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
+The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A script or style without the name of a file is kept when the application calls it `public`. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.
+
+Pages that ask for news send the same write again and again. In the trial with Zabbix they used at least 88 of 150 writes. A write that a page sends while it is only being opened therefore counts once. It is recognised without its token and the number of the call. What is sent during a click always counts, so that pressing a button many times still reaches the limit. What a person sends in the window is never learned as such, but what the page was already known to repeat stays free meanwhile. A write that a page sends later, when the click is already answered, looks like one of its own.
 
 A request can wait for a limit. The lent session, the pause, the end of the engagement and the read-only crawl are therefore checked again at the moment it is sent.
 
@@ -379,7 +381,8 @@ states:
 - By method for REST and pages: `DELETE` is destructive, and `POST`, `PUT` and `PATCH` are writes. A method asked for by an override header or a `_method` field counts as well.
 - A write is also destructive when its path, its operation, or a parameter such as `action` names a deletion: `/topics/5/destroy`, `bulkDelete`, `action=delete`. A `GET` with such a path stays a read, since it often shows a page that asks first. The rule *reads that look like actions* above covers it.
 - By operation for GraphQL, using a parser: a query is a read even though it is a `POST`, and a mutation is a write. Every operation in a batch counts, and the strictest result applies. Queries sent in a `GET` are parsed the same way.
-- SOAP and JSON-RPC calls are writes unless a rule names the operation as a read.
+- `PROPFIND`, `REPORT` and `SEARCH` of WebDAV are reads, as their standards define them.
+- SOAP and JSON-RPC calls are writes, because nothing but their name says what they do. `reads` in the engagement names the ones that only read, by path and operation, and does the same for ordinary requests such as a long poll sent as a `POST`. They are then reads everywhere: for the rules, for the limit of writes, and for a State that a crawl keeps read-only. A request stays a write if any operation in it does not match, if it names a deletion or a sign-out, if it asks for another method, or if it cannot be read.
 - Each WebSocket message the client sends is classified like a request body.
 - Socket.IO is read on its usual path only: connecting, pings and joining are reads, and an event is a write with the name of the event as its operation. Refusing those packets made pages reconnect again and again.
 - A body is parsed by its content as well as its `Content-Type`, since some servers accept JSON sent as `text/plain`.
@@ -390,7 +393,7 @@ states:
 
 **Protections** are switches that belong to the operator: `approvals`, `signOut` and `readOnlyCrawl`. Most runs are against isolated test systems, where a delete costs nothing and a person who has to approve it costs time. Without `approvals`, an `ask` counts as `allow`, and the log keeps the rule. The scope, `refuse` rules and limits are no protections in this sense and cannot be switched. The agent cannot change them either.
 
-**During a crawl** the State is read-only, unless `readOnlyCrawl` is off. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
+**During a crawl** the State is read-only, unless `readOnlyCrawl` is off. The crawl then also leaves out addresses such as `?action=host.delete` that only scripts name, because a `GET` may carry them out. It opens one when a page links to it. The proxy never sees a route behind `#`, so `crawl` checks the exclusions and the rules for it before it opens one. The one exception is its token refresh request, because refusing that would end the session.
 
 Cloud metadata addresses are always refused, including their IPv6-mapped forms. Private addresses are refused unless they are listed as targets or under `localSignIn`, and those hosts are refused at any other address. Event streams and large downloads pass through without being buffered, and only their beginning is kept.
 
@@ -600,8 +603,9 @@ A refused request says little about whether the route exists. A 403 or 401 confi
 
 ### Reading scripts
 
-1. **Collect.** Every script the browser loads is saved under the hash of its content, with its URL and the States that received it. Source maps and scripts that are named but not loaded are fetched through the proxy under the same rules.
+1. **Collect.** Every script the browser loads is saved under the hash of its content, with its URL and the States that received it. Scripts that stand in a page, in an attribute or in JSON are taken from the recorded answers. Pages of one kind differ in ids and tokens, so each such script counts once. Source maps and scripts that are named but not loaded are fetched through the proxy under the same rules.
 2. **Extract.** Code parses each script and finds requests, uploads, pages that a script opens, GraphQL documents, client-side routes, WebSocket and event stream addresses, storage keys, `postMessage` listeners and DOM sinks. It works offline and does not use a model.
+   Classic scripts share their global names, as they do in a browser. Address objects and helpers that build a query are followed, so that `/index.php?action=order.edit` keeps the value that chooses the operation.
 3. **Interpret.** The agent gets the unresolved places as short excerpts, for example a request function whose base path comes from a variable. It never needs a whole bundle in its context.
 4. **Compare.** Fields that a script sends and no recorded request contains are leads for parameters. Showing which functions never ran, as a hint at what to try next, is not built.
 
@@ -763,6 +767,23 @@ The count of plain requests comes from a text search, so it leaves out what only
 5. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
 ## Changes
+
+### 2027-01-01
+
+From a trial on an application with one address for its operations (Zabbix 8.0.1, 422 actions and 25 older pages):
+
+| Change | Reason |
+| --- | --- |
+| A value such as `action=host.edit` makes a lead of its own, and rules with `operation` see it | All operations were one lead, `/zabbix.php` |
+| Scripts in pages, attributes and JSON are read, and classic scripts share their names | Only scripts with an address of their own were read |
+| Address objects, query helpers and methods of old classes are followed | `url.setArgument("action", ...)` said nothing to the reader |
+| A save removes traffic from memory only when its file is written, and long ones get several files | One text for all of it was too long, and the traffic of a State was lost |
+| Scripts that are `public` are kept without the name of a file | One script came 75 times, and one capture had 188 MB |
+| A write that a page sends while it is being opened counts once toward `writes` | Questions for news used at least 88 of 150 writes |
+| The engagement can say what only reads (`reads`) | Every call of a JSON-RPC API is a `POST` |
+| Names such as `massdelete` are destructive | `host.massdelete` ran as an ordinary write |
+
+Before these changes no lead named an action. Afterwards `crawl` and `analyze`, without a model, named 254 of these 447 in about 260 pages. After the addresses that only read had been opened, leads and traffic together had 328.
 
 ### 2026-12-29
 

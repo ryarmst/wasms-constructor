@@ -27,6 +27,9 @@ const Match = z.strictObject({
 
 export const Rule = z.strictObject({ name: z.string().min(1), match: Match, then: z.enum(["allow", "ask", "refuse"]) });
 
+/** Requests that only read, although their method says otherwise. With `operation`, each one that a request names has to match. */
+const Read = z.strictObject({ path: regex, operation: regex.optional() });
+
 const Code = z.strictObject({
   from: z.enum(["person", "totp"]),
   via: z.string().default("sms"),
@@ -145,7 +148,7 @@ const Switch = z.union([z.boolean(), z.enum(["on", "off"])]).transform((v) => v 
 export const PROTECTIONS = {
   approvals: "A request that a rule asks about waits for a person. Off: it is sent.",
   signOut: "A crawl leaves out addresses that look like a sign-out. Off: only a rule holds them back.",
-  readOnlyCrawl: "Pages cannot write during a crawl. Off: the rules decide about what they send.",
+  readOnlyCrawl: "Pages cannot write during a crawl, and it leaves out addresses with an action that only scripts name. Off: the rules decide about what they send, and it opens those.",
 } as const;
 export type Protection = keyof typeof PROTECTIONS;
 export type Protections = Record<Protection, boolean>;
@@ -175,6 +178,7 @@ const Config = z.strictObject({
   invalidCertificates: z.boolean().default(false),
   secretsFile: z.string().default("secrets.yaml"),
   rules: z.array(Rule).default([]),
+  reads: z.array(Read).default([]),
   /** `off` for all of them, or each by its name. A person can change them during a run. */
   protections: Protections.default(all(true)),
   /** What a run does when a request needs approval and nobody is watching. */
@@ -221,6 +225,7 @@ export type Config = z.output<typeof Config>;
 export type ScopeConfig = z.output<typeof Scope>;
 export type ExclusionConfig = z.output<typeof Exclusion>;
 export type RuleConfig = z.output<typeof Rule>;
+export type ReadConfig = z.output<typeof Read>;
 export type StateConfig = z.output<typeof State>;
 
 export class ConfigError extends Error {}

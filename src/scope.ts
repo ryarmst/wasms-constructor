@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Classified } from "./classify.js";
+import { namesOf, type Classified } from "./classify.js";
 import { ConfigError, type ExclusionConfig, type ScopeConfig } from "./config.js";
 import { decode, pathForms } from "./rules.js";
 
@@ -16,7 +16,7 @@ export interface ScopeVerdict {
 
 export interface ScopeSubject {
   url: URL;
-  classified: Pick<Classified, "operations" | "methods" | "kinds" | "handshake">;
+  classified: Pick<Classified, "operations" | "actions" | "methods" | "kinds" | "declared" | "handshake">;
 }
 
 export const originOf = (url: URL) => url.origin.replace(/^ws/, "http");
@@ -79,14 +79,14 @@ export class Scope {
     const queries = ["", url.search, decode(url.search)];
     const urls = originForms(url).flatMap((o) => all.flatMap((p) => queries.map((q) => o + p + q)));
     // A request that names no operation may be any operation, unless it is one that cannot carry any.
-    const plain = classified.handshake || classified.methods.every((m) => m === "OPTIONS") || (classified.kinds.has("read") && /^(\?(single)?wsdl)?$/i.test(url.search));
+    const plain = classified.handshake || classified.methods.every((m) => m === "OPTIONS") || (classified.kinds.has("read") && !classified.declared && /^(\?(single)?wsdl)?$/i.test(url.search));
     const hidden = classified.kinds.has("opaque") || (!classified.operations.length && !plain);
     const any = (patterns: RegExp[], values: string[]) => values.some((v) => patterns.some((re) => re.test(v)));
     for (const { exclusion, url: address, path, operation } of this.compiled) {
       if (address && !any(address, urls)) continue;
       if (path && !any(path, all)) continue;
       if (exclusion.method && !classified.methods.some((m) => sameMethod(m, exclusion.method!))) continue;
-      if (operation && !hidden && !any(operation, classified.operations)) continue;
+      if (operation && !hidden && !any(operation, namesOf(classified))) continue;
       return { layer: exclusion.fromModel ? "model" : "scope", why: exclusion.reason };
     }
     return undefined;

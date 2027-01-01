@@ -1,4 +1,4 @@
-import { normaliseField, type Classified, type RequestKind } from "./classify.js";
+import { namesOf, normaliseField, type Classified, type RequestKind } from "./classify.js";
 import type { RuleConfig } from "./config.js";
 
 export interface Decision {
@@ -76,7 +76,7 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
   if (match.path && !onPath(new RegExp(match.path, "i"))) return false;
   if (match.operation) {
     const re = new RegExp(match.operation, "i");
-    const { operations } = classified;
+    const operations = namesOf(classified);
     if (!operations.length || !(then === "allow" ? operations.every((o) => re.test(o)) : operations.some((o) => re.test(o)))) return false;
   }
   if (match.bodyField && ![match.bodyField].flat().some((f) => classified.fields.has(normaliseField(f)))) return false;

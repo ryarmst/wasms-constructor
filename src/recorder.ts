@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 type Headers = Array<{ name: string; value: string }>;
@@ -93,10 +93,11 @@ export class Recorder {
   /** Called for each finished exchange. */
   onExchange: (e: Exchange) => void = () => {};
 
-  constructor(readonly folder: string) {
+  constructor(readonly folder: string, private readonly mostInFile = 64 * 1024 * 1024) {
     for (const dir of [folder, join(folder, "scripts")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     // The folder is kept over a restart, so numbering goes on from the last file.
-    this.saves = Math.max(0, ...readdirSync(folder).map((f) => Number(/^(\d+)-.*\.har$/.exec(f)?.[1] ?? 0)));    // From the start, so that `wasms mcp --captures` can be started before anything is recorded. Captures of an earlier start are in it again.
+    this.saves = Math.max(0, ...readdirSync(folder).map((f) => Number(/^(\d+)-.*\.har$/.exec(f)?.[1] ?? 0)));
+    // From the start, so that `wasms mcp --captures` can be started before anything is recorded. Captures of an earlier start are in it again.
     shareCaptures(folder);
   }
 
@@ -213,15 +214,23 @@ export class Recorder {
 
   /** Writes what has finished since the last save: one HAR file and one context file per State. */
   save(state?: string): Array<{ state: string; har: string; context: string; entries: number; summary: string[] }> {
-    const requests = this.finished.filter((e) => !state || e.state === state);
-    this.finished = this.finished.filter((e) => !requests.includes(e));
-    const taken = [...requests, ...this.takeSockets(state)].sort((a, b) => a.started - b.started);
+    // Until its file is written, everything stays where a later save finds it.
+    this.finished.push(...this.takeSockets(state));
+    const taken = this.finished.filter((e) => !state || e.state === state).sort((a, b) => a.started - b.started);
     if (!taken.length) return [];
-    const number = String(++this.saves).padStart(3, "0");
-    const saved = [...Map.groupBy(taken, (e) => e.state)].map(([name, exchanges]) => {
-      const base = join(this.folder, `${number}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
-      const har = { log: { version: "1.2", creator: { name: "wasms-constructor", version: "0.1.0" }, entries: exchanges.map(harEntry) } };
-      writeFileSync(`${base}.har`, JSON.stringify(har), { mode: 0o600 });
+    const parts = [...Map.groupBy(taken, (e) => e.state)].flatMap(([name, exchanges]) => inParts(exchanges, this.mostInFile).map((part): [string, Exchange[], number] => [name, part, 0]));
+    let before = "";
+    for (const part of parts) {
+      // Files of one save share a number. What does not fit into one file goes on in the next number.
+      if (!before || before === part[0]) this.saves++;
+      before = part[0];
+      part[2] = this.saves;
+    }
+    const saved = parts.map(([name, exchanges, number]) => {
+      const base = join(this.folder, `${String(number).padStart(3, "0")}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
+      writeHar(`${base}.har`, exchanges);
+      const written = new Set(exchanges);
+      this.finished = this.finished.filter((e) => !written.has(e));
       const context = exchanges.map((e, entry) => ({ entry, id: e.id, state: e.state, by: e.by, how: e.how, scope: e.scope, ...this.takeInitiator(e) }));
       writeFileSync(`${base}.context.jsonl`, `${context.map((c) => JSON.stringify(c)).join("\n")}\n`, { mode: 0o600 });
       const counts = Map.groupBy(exchanges, (e) => `${e.method} ${new URL(e.url).origin}${new URL(e.url).pathname} ${e.response!.status}`);
@@ -244,6 +253,35 @@ export class Recorder {
     const [found] = list.splice(best, 1);
     return { resource: found!.type, ...(found!.frames.length ? { script: found!.frames } : {}) };
   }
+}
+
+/** Exchanges in files of at most `most` bytes, since a program can read only so much as one text. */
+function inParts(exchanges: Exchange[], most: number): Exchange[][] {
+  const parts: Exchange[][] = [[]];
+  let size = 0;
+  for (const e of exchanges) {
+    const own = (e.requestBody?.length ?? 0) + (e.response?.body?.length ?? 0) + (e.messages ?? []).reduce((n, m) => n + m.data.length, 0);
+    if (size && size + own > most) {
+      parts.push([]);
+      size = 0;
+    }
+    parts.at(-1)!.push(e);
+    size += own;
+  }
+  return parts;
+}
+
+/** Writes entry by entry, and gives the file its name when it is whole. */
+function writeHar(file: string, exchanges: Exchange[]) {
+  const fd = openSync(`${file}.part`, "w", 0o600);
+  try {
+    writeSync(fd, `{"log":{"version":"1.2","creator":{"name":"wasms-constructor","version":"0.1.0"},"entries":[`);
+    exchanges.forEach((e, i) => writeFileSync(fd, `${i ? "," : ""}${JSON.stringify(harEntry(e))}`));
+    writeSync(fd, "]}}");
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(`${file}.part`, file);
 }
 
 /** The exchanges of a HAR file, from here or from another tool. */
