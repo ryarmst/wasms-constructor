@@ -343,7 +343,7 @@ scope:
 
 rules:
   - name: no identity changes
-    match: { writes: true, bodyField: [role, isAdmin, permissions, password, newPassword] }
+    match: { writes: true, bodyField: [role, roles, isAdmin, permission, permissions, password, passwd, newPassword] }
     then: ask
   - name: no identity changes
     match: { writes: true, path: "(?<!cont)role|permission|privilege|passw(or)?d" }
@@ -352,7 +352,7 @@ rules:
     match: { writes: true, operation: "(?<!cont)role|permission|privilege|passw(or)?d" }
     then: ask
   - name: accounts stay open
-    match: { writes: true, path: "/(users?|accounts?|members?|customers?|profiles?|me)(/[^/]+)?/([^/]*[-_])?(deactivate|disable|suspend|close)([-_/]|$)" }
+    match: { writes: true, path: "/(users?|accounts?|members?|customers?|profiles?|me)(/[^/]+)?/([^/]*[-_])?(deactivate|disable|suspend|close)([-_/]|$)|/(?=[^/]*(deactivate|disable|suspend|close))[^/]*(user|account|member|customer|profile)" }
     then: ask
   - name: accounts stay open
     match: { writes: true, operation: "^(?=.*(deactivate|disable|suspend|close)).*(user|account|member|customer|profile)" }

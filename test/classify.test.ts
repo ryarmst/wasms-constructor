@@ -133,6 +133,9 @@ describe("the rules of the design", () => {
     ["a password by its path", json({ old: "a", new: "b" }, { path: "/account/change-password" })],
     ["a password by an action", { type: "application/x-www-form-urlencoded", path: "/admin.php", body: "action=changePassword&value=x" }],
     ["a new password", json({ newPassword: "x" }, { path: "/api/me", method: "PATCH" })],
+    ["several roles", json({ roles: ["admin"] }, { path: "/api/me", method: "PATCH" })],
+    ["one permission", json({ permission: "admin" }, { path: "/api/me", method: "PATCH" })],
+    ["a password under its short name", json({ passwd: "x" }, { path: "/api/me", method: "PATCH" })],
     ["a new password, spelled otherwise", json({ new_password: "x" }, { path: "/api/me", method: "PATCH" })],
   ])("hold a change of %s", (_, input) => expect(rule(input)).toBe(no));
 
@@ -140,6 +143,9 @@ describe("the rules of the design", () => {
     ["by a mutation", json({ query: "mutation { deactivateUser(id: 1) { id } }" }, { path: "/graphql" })],
     ["by JSON-RPC", json({ jsonrpc: "2.0", method: "account.disable", id: 1 })],
     ["by its path", { path: "/api/admin/users/7/deactivate" }],
+    ["by a path that names it last", { path: "/api/deactivate-account" }],
+    ["by such a path with another word", { path: "/api/close-account" }],
+    ["by a path in one word", { path: "/api/account/closeAccount" }],
     ["of one's own", { path: "/account/close-account" }],
   ])("hold the closing of an account %s", (_, input) => expect(rule(input)).toBe("ask: accounts stay open"));
 
@@ -148,6 +154,7 @@ describe("the rules of the design", () => {
     ["a query for permissions", json({ query: "{ permissions { id } }" }, { path: "/graphql" }), "allow: reads"],
     ["a name that only contains a role", json({ query: "mutation { controlExport(id: 1) { id } }" }, { path: "/graphql" }), "allow: other writes"],
     ["closing something else", json({ query: "mutation { closeTicket(id: 1) { id } }" }, { path: "/graphql" }), "allow: other writes"],
+    ["closing something that belongs to an account", { path: "/api/customers/7/tickets/5/close" }, "allow: other writes"],
     ["an ordinary change of an account", json({ name: "x" }, { path: "/api/users/7", method: "PATCH" }), "allow: other writes"],
   ])("let through %s", (_, input, expected) => expect(rule(input)).toBe(expected));
 
