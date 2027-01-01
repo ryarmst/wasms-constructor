@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Headers = Array<{ name: string; value: string }>;
@@ -51,6 +51,27 @@ export interface Initiator {
 const headerValue = (headers: Headers, name: string) => headers.find((h) => h.name.toLowerCase() === name)?.value ?? "";
 const isText = (mime: string, body: Buffer) => /^text\/|json|xml|javascript|x-www-form-urlencoded|graphql/i.test(mime) || (!body.includes(0) && !/^(image|font|audio|video)\/|octet-stream/i.test(mime) && Buffer.from(body.toString("utf8")).equals(body));
 export const isScript = (mime: string) => /^(text|application)\/(x-)?(java|ecma)script\b/i.test(mime);
+
+/** Where `wasms mcp --captures` may read. It holds the HAR files and their context, and nothing else of the run folder. */
+export const capturesFolder = (runFolder: string) => join(runFolder, "captures");
+
+/**
+ * Puts the saved HAR files and their context into the captures folder, as links where the file system allows them.
+ * The run folder itself also holds tokens and sessions, so a program that reads files by name never gets it.
+ */
+export function shareCaptures(runFolder: string): string {
+  const folder = capturesFolder(runFolder);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const name of readdirSync(runFolder)) {
+    if (!/^\d+-.*\.(har|context\.jsonl)$/.test(name) || existsSync(join(folder, name))) continue;
+    try {
+      linkSync(join(runFolder, name), join(folder, name));
+    } catch {
+      copyFileSync(join(runFolder, name), join(folder, name));
+    }
+  }
+  return folder;
+}
 
 /** The run folder: the log, HAR files with their context, and scripts. */
 export class Recorder {
@@ -196,7 +217,7 @@ export class Recorder {
     const taken = [...requests, ...this.takeSockets(state)].sort((a, b) => a.started - b.started);
     if (!taken.length) return [];
     const number = String(++this.saves).padStart(3, "0");
-    return [...Map.groupBy(taken, (e) => e.state)].map(([name, exchanges]) => {
+    const saved = [...Map.groupBy(taken, (e) => e.state)].map(([name, exchanges]) => {
       const base = join(this.folder, `${number}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
       const har = { log: { version: "1.2", creator: { name: "wasms-constructor", version: "0.1.0" }, entries: exchanges.map(harEntry) } };
       writeFileSync(`${base}.har`, JSON.stringify(har), { mode: 0o600 });
@@ -206,6 +227,8 @@ export class Recorder {
       this.log("save", { state: name, har: `${base}.har`, entries: exchanges.length });
       return { state: name, har: `${base}.har`, context: `${base}.context.jsonl`, entries: exchanges.length, summary: [...counts].map(([k, v]) => (v.length > 1 ? `${k} (${v.length} times)` : k)) };
     });
+    shareCaptures(this.folder);
+    return saved;
   }
 
   /** The browser's report of the same request: same method and URL, closest in time. */
