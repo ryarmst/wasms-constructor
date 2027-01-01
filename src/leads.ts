@@ -171,7 +171,7 @@ export class Leads {
       if (l.method && l.method !== seen.method) return false;
       let re = this.patterns.get(l.id);
       if (!re) this.patterns.set(l.id, (re = pattern(l)));
-      return re.test(l.baseUnknown ? pathname : origin + pathname + route) && isChosen(l, url, seen.chosen);
+      return re.test((l.baseUnknown ? "" : origin) + pathname + route) && isChosen(l, url, seen.chosen);
     });
   }
 

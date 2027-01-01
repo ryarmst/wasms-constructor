@@ -168,9 +168,10 @@ export async function analyze(input: { scripts: KnownScript[]; exchanges: Exchan
     }
   for (const r of found.routes) {
     const path = r.path.replace(/:(\w+)[?*+]?(\([^)]*\))?/g, "{$1}");
-    const isHere = !served || served.some((u) => pattern({ url: origin + path }).test(u));
     // Without a name in it, such a route fits every address.
     if (served && !/[A-Za-z]/.test(path.replace(/\{[^}]*\}/g, ""))) continue;
+    const re = pattern({ url: origin + path });
+    const isHere = !served || served.some((u) => re.test(u));
     add({ kind: "page", method: "GET", ...(isHere ? { url: (served ? origin : routeBase) + path } : { url: path, baseUnknown: true as const }), states: statesOf([r.at]), from: [{ how: "script", where: where(r.at) }], note: ROUTE });
   }
   const graphqlUrl = real.find((e) => factsOf(e).operations.length)?.url.split("?")[0] ?? `${origin}/graphql`;

@@ -215,6 +215,14 @@ describe("leads", () => {
     expect(await routes(12)).toEqual([".../issues/{iid}", "http://a/new"]);
   });
 
+  it("confirms a route whose beginning is not known when a page shows it behind `#`", () => {
+    const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
+    const add = (url: string) => leads.add({ kind: "page", method: "GET", url, baseUnknown: true, note: "client-side route", from: [{ how: "script", where: "a.js" }] }).lead.id;
+    const [issue, board] = [add("/issues/{iid}"), add("/board")];
+    leads.opened("http://a/shop/web/-/boards#/issues/42?tab=1", "Alice");
+    expect([leads.get(issue!).status, leads.get(board!).status]).toEqual(["confirmed", "open"]);
+  });
+
   it("tells operations at one address apart", () => {
     const leads = new Leads(mkdtempSync(join(tmpdir(), "leads-")));
     const add = (url: string, method = "POST") => leads.add({ kind: "request", method, url, from: [{ how: "script", where: "a.js" }] }).lead.id;

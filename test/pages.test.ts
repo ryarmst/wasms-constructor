@@ -130,6 +130,10 @@ describe("a crawl of an application with many projects", () => {
       if (path.startsWith("/docs/")) return void response.writeHead(302, { location: `http://docs.elsewhere.test${path}` }).end();
       if (path === "/old") return void response.writeHead(302, { location: "/teams" }).end();
       if (path === "/") return page([..."abcdef"].map((x) => `/docs/${x}`).concat([..."abcdef"].map((x) => `/team/project-${x}`), "/old", "/teams"));
+      if (path === "/more") return page(["/go", "/teams", "/aaa", "/b/-/board", ..."abcd".split("").map((x) => `/inner/${x}`), "/zzz"]);
+      if (path === "/go") return void response.writeHead(302, { location: "/teams#overview" }).end();
+      if (path === "/aaa") return void response.writeHead(302, { location: "/a/-/board" }).end();
+      if (path.startsWith("/inner/")) return void response.writeHead(302, { location: `/private${path}` }).end();
       const project = /^\/team\/project-\w/.exec(path)?.[0];
       page(project ? KINDS.map((k) => `${project}/-/${k}`) : []);
     });
@@ -153,6 +157,23 @@ describe("a crawl of an application with many projects", () => {
     expect(paths.filter((p) => p === "/teams")).toHaveLength(1);
     expect(waiting).toBeGreaterThan(0);
     expect(fresh).toBe(0);
+  });
+
+  it("counts the page that a redirect leads to, and names one that leads out of the scope on the same host", async () => {
+    const own = await started(config({ origin: at } as TestServer, "", "states: [{ name: Anonymous }]", `targets: [{ origin: "${at}" }], exclude: [{ path: "^/private/", reason: agreed }]`));
+    try {
+      const { pages, notOpened } = await own.crawl("Anonymous", 20, "/more");
+      const paths = pages.map((p) => p.url.slice(at.length));
+      expect(paths.filter((p) => p.startsWith("/teams"))).toEqual(["/teams#overview"]);
+      // `/b/-/board` is the kind of page that `/aaa` led to already.
+      expect(paths.indexOf("/zzz")).toBeLessThan(paths.indexOf("/b/-/board"));
+      expect(paths.filter((p) => p.startsWith("/private"))).toEqual([]);
+      expect(notOpened.map((n) => n.url.slice(at.length))).toEqual(["/inner/a", "/inner/b", "/inner/c", "/inner/d"]);
+      expect(notOpened[0]!.why).toMatch(/^it leads to \/private\/inner\/a: /);
+      expect(paths.indexOf("/zzz")).toBeGreaterThan(0);
+    } finally {
+      await own.stop();
+    }
   });
 
   it("opens the page it was told to first, also one that waits or was opened", async () => {

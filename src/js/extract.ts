@@ -727,8 +727,9 @@ class Extraction {
   private callParts?: Set<string>;
   private callPaths?: Set<string>;
 
+  /** The paths of all calls and opened pages. */
   private wholeCalls(): Set<string> {
-    return (this.callPaths ??= new Set([...this.calls.values()].map((c) => `/${templateKey(c.url).replace(/^https?:\/\/[^/]*/, "").split("/").filter(Boolean).join("/")}`)));
+    return (this.callPaths ??= new Set([...this.calls.values(), ...this.out.pages].map(({ url }) => `/${templateKey(url.split("?")[0]!).replace(/^https?:\/\/[^/]*/, "").split("/").filter(Boolean).join("/")}`)));
   }
 
   /** The addresses of all calls, and what they begin and end with. */
@@ -764,7 +765,8 @@ class Extraction {
     if (!chosen.length) return;
     const path = withChosen(`/${address}`, chosen);
     const known = (url: string) => url.replace(/^https?:\/\/[^/]*/, "").replace(/^\/?/, "/") === path;
-    if (this.out.calls.some((x) => known(x.url)) || this.out.pages.some((x) => known(x.url))) return;
+    // A call may also be put together from this and what comes before it.
+    if (this.out.calls.some((x) => known(x.url) || (text.startsWith("/") && x.url.endsWith(path))) || this.out.pages.some((x) => known(x.url))) return;
     if (this.once("paths", path) && this.out.paths.length < 1000) this.out.paths.push({ path, at: this.at(at) });
   }
 

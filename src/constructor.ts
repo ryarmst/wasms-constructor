@@ -20,7 +20,7 @@ import { PersonRequests, type PersonRequest } from "./person.js";
 import { bare, outsideOf, Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
 import { decode, type Decision } from "./rules.js";
-import { locationOf, isScript, Recorder, typeOf } from "./recorder.js";
+import { isScript, locationOf, Recorder, typeOf } from "./recorder.js";
 import { readHtml } from "./responses.js";
 import type { Exclusion } from "./scope.js";
 import { StateSecrets, type SecretProvider } from "./secrets.js";
@@ -601,15 +601,17 @@ export class Constructor {
             if (!response) await new Promise((r) => setTimeout(r, 300));
             await this.settle(session.name);
             const section = sectionOf(url);
-            const hasLeft = /^https?:/.test(page.url()) && !this.policy.isTarget(new URL(page.url()));
-            frontier.left.set(section, (frontier.left.get(section) ?? 0) + (hasLeft ? 1 : -1));
-            if (hasLeft) {
-              notOpened.push({ url, why: `it leads to ${new URL(page.url()).origin}, which is not in the scope` });
+            const at = withoutAnchor(new URL(page.url()));
+            const outside = /^https?:/.test(at.href) ? this.policy.scope.check({ url: at, classified: classify({ method: "GET", url: at, headers: {}, body: Buffer.alloc(0) }, this.config.reads) }) : undefined;
+            frontier.left.set(section, (frontier.left.get(section) ?? 0) + (outside ? 1 : -1));
+            if (outside) {
+              notOpened.push({ url, why: this.policy.isTarget(at) ? `it leads to ${at.pathname}: ${outside.why}` : `it leads to ${at.origin}, which is not in the scope` });
               continue;
             }
-            // Another address may have led here, and this one need not be opened again.
-            frontier.seen.add(page.url());
-            frontier.queue = frontier.queue.filter((u) => u !== page.url());
+            // Another address may have led here, and this one need not be opened again. It counts once, however many lead to it.
+            if (at.href !== url && (!frontier.seen.has(at.href) || frontier.queue.includes(at.href))) countOpened(frontier, at.href);
+            frontier.seen.add(at.href);
+            frontier.queue = frontier.queue.filter((u) => u !== at.href);
             this.sawPage(page.url(), session.name);
             pages.push({ url: page.url(), status: response?.status() ?? 0, title: await page.title() });
             for (const frame of page.frames()) if (/^https?:/.test(frame.url())) for (const link of readHtml(await frame.content(), frame.url()).links) add(link);

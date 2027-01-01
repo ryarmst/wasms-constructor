@@ -111,6 +111,9 @@ describe("pages that a script opens", () => {
     const r = one("const a = '/api/:version/projects/:id/issues', b = '/api/:version/projects/:id'; fetch(`/api/${v}/projects/${id}/issues/${iid}`); fetch(`/api/${v}/projects/${id}`)");
     expect(calls(r)).toEqual(["GET /api/{}/projects/{}", "GET /api/{}/projects/{}/issues/{iid}"]);
     expect(r.paths.map((p) => p.path)).toEqual(["/api/{version}/projects/{id}/issues"]);
+    // A page that a script opens and a call with a query are known as well.
+    expect(one("window.open('/projects/' + id + '/edit'); const a = '/projects/:id/edit'").paths).toEqual([]);
+    expect(one("fetch('/api/' + v + '/items?action=host.list'); const a = '/api/:version/items?action=host.list'").paths).toEqual([]);
   });
 });
 
