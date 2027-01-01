@@ -161,6 +161,11 @@ describe("beyond single requests", () => {
     c.recorder.save(S);
     // Each message is saved once.
     expect(socketsIn(c.recorder.save(S))).toEqual([]);
+    // A script that is read only now names a WebSocket that opened before.
+    const { lead } = c.leads.add({ kind: "request", method: "GET", url: `${app.origin.replace("http", "ws")}/socket`, from: [{ how: "script", where: "late.js:1" }] });
+    expect(lead.status).toBe("open");
+    await c.analyze(S);
+    expect(c.leads.get(lead.id).status).toBe("confirmed");
   });
 
   it("refuses a body that is too large to read", async () => {

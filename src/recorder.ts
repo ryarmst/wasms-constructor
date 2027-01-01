@@ -173,15 +173,15 @@ export class Recorder {
     return join(this.folder, "scripts", `${hash.replace("sha256:", "")}.${extension}`);
   }
 
-  /** Everything recorded in this folder, saved or not. */
-  exchanges(): Exchange[] {
+  /** Everything recorded in this folder, saved or not. The requests that opened a WebSocket only with `sockets`. */
+  exchanges(sockets = false): Exchange[] {
     const saved = readdirSync(this.folder).filter((f) => f.endsWith(".har")).sort().flatMap((f) => {
       // The program may have ended between writing the two files.
       const beside = join(this.folder, f.replace(/\.har$/, ".context.jsonl"));
       const context = (existsSync(beside) ? readFileSync(beside, "utf8") : "").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id: string; state: string; by: string; how: string });
-      return readHar(readFileSync(join(this.folder, f), "utf8")).map((e) => ({ ...e, ...context[Number(e.id)] }));
+      return readHar(readFileSync(join(this.folder, f), "utf8"), sockets).map((e) => ({ ...e, ...context[Number(e.id)] }));
     });
-    return [...saved, ...this.finished];
+    return [...saved, ...this.finished, ...(sockets ? [...this.sockets.values()].filter((s) => !s.saved).map((s) => s.exchange) : [])];
   }
 
   unsaved(state?: string): { finished: number; open: number } {
@@ -223,13 +223,13 @@ export class Recorder {
 }
 
 /** The exchanges of a HAR file, from here or from another tool. */
-export function readHar(text: string): Exchange[] {
+export function readHar(text: string, sockets = false): Exchange[] {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const entries: any[] = JSON.parse(text)?.log?.entries;
   if (!Array.isArray(entries)) throw new Error("this is not a HAR file");
   return entries.flatMap((e, i) => {
     // The analysis reads requests and answers. What a WebSocket carried is for the import into a model.
-    if (!/^https?:/.test(e?.request?.url)) return [];
+    if (!(sockets ? /^(http|ws)s?:/ : /^https?:/).test(e?.request?.url)) return [];
     const { postData } = e.request;
     const content = e.response?.content ?? {};
     const started = Date.parse(e.startedDateTime) || 0;

@@ -96,6 +96,8 @@ describe("the rules of the design", () => {
   it.each<[string, Input]>([
     ["deleting the session", { method: "DELETE", path: "/api/session" }],
     ["deleting a session by its id", { method: "DELETE", path: "/api/sessions/42/" }],
+    ["deleting the sign-in", { method: "DELETE", path: "/api/auth" }],
+    ["deleting a session below it", { method: "DELETE", path: "/api/auth/session" }],
     ["a POST that names the deletion", { method: "POST", path: "/session/destroy" }],
     ["a form that asks for a DELETE", { type: "application/x-www-form-urlencoded", path: "/session", body: "_method=delete" }],
     ["revoking a token", { type: "application/x-www-form-urlencoded", path: "/oauth/revoke", body: "token=x" }],
@@ -114,6 +116,8 @@ describe("the rules of the design", () => {
     ["getting a token", { type: "application/x-www-form-urlencoded", path: "/oauth/token", body: "grant_type=refresh_token" }, "allow: other writes"],
     ["a page about tokens", { method: "GET", path: "/docs/tokens/revocation" }, "allow: reads"],
     ["another deletion", { method: "DELETE", path: "/api/orders/5" }, "ask: destructive"],
+    ["a deletion in a folder named auth", { method: "DELETE", path: "/api/auth/users" }, "ask: destructive"],
+    ["a POST that names one there", { method: "POST", path: "/api/auth/keys/delete" }, "ask: destructive"],
     ["a word that ends alike", { method: "GET", path: "/blogout/catalog-out" }, "allow: reads"],
     ["a mutation that adds a session", json({ query: "mutation { addSession(title: 1) { ok } }" }, { path: "/graphql" }), "allow: other writes"],
   ])("takes no other request for a sign-out: %s", (_, input, expected) => expect(rule(input)).toBe(expected));

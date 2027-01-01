@@ -45,8 +45,8 @@ const namesDeletion = (name: string) => DELETE_WORD.test(name) || DELETE_HUMP.te
 /** A name that ends a session, such as /logout, /auth/sign-off or /userLogOut. Not /catalog-out. */
 export const SIGN_OUT = /((?<![A-Za-z])([Ll]og|[Ss]ign|LOG|SIGN)|(?<=[a-z])(Log|Sign))[-_]?([Oo]ut|[Oo]ff|OUT|OFF)(?![a-z])/;
 const SESSION = "(?:(?:user|auth|login|access|refresh)[-_]?)?(?:sessions?|tokens?)";
-/** `DELETE /api/session`, also with an id or `/delete` behind it. */
-const SESSION_PATH = new RegExp(`/(?:${SESSION}|logins?|auth)(?:/[^/]+)?(?:/(?:${DELETES}))?/?$`, "i");
+/** `DELETE /api/session`, also with an id or `/delete` behind it. `/auth` is often only the folder of other things, such as `/auth/users`. */
+const SESSION_PATH = new RegExp(`/(?:${SESSION}(?:/[^/]+)?|logins?|auth)(?:/(?:${DELETES}))?/?$`, "i");
 /** Addresses at which OAuth and OpenID Connect servers take back a token or end the session. */
 const SESSION_END = /\/((oauth2?|oidc|connect|auth|tokens?|sessions?)\/([^/]+\/)*(revoke|revocation|invalidate|end)|end[-_]?session)(\/|$)/i;
 /** `deleteSession`, `sessionDestroy`, `revoke_token`. */
