@@ -12,6 +12,8 @@ const SUBMIT = 'button[type="submit"], input[type="submit"], button:not([type])'
 const REMEMBER = /remember|trust this|keep me signed in/i;
 
 export interface SignInContext {
+  /** Whether checkUrl says that the session is good. Without a checkUrl there is nobody to ask. */
+  confirm: () => Promise<boolean>;
   /** Whether a request for this address was refused during this sign-in. */
   refused: (url: string) => boolean;
   state: StateSession;
@@ -89,8 +91,17 @@ async function remember(page: Page) {
   if (await box.count()) await box.check({ timeout: 2000 }).catch(() => {});
 }
 
+/** The status of the latest page that the server sent to the window itself, from now on. Redirects are passed over. */
+function pageStatus(page: Page): () => number | undefined {
+  let status: number | undefined;
+  page.on("response", (r) => {
+    if (r.request().isNavigationRequest() && r.frame() === page.mainFrame() && (r.status() < 300 || r.status() >= 400)) status = r.status();
+  });
+  return () => status;
+}
+
 /** Fills in a login form. Throws with the reason when it did not work. */
-export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused, slowed, loading }: SignInContext): Promise<void> {
+export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused, confirm, slowed, loading }: SignInContext): Promise<void> {
   const config: StateConfig = state.config;
   const { username, password } = secret;
   if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
@@ -125,6 +136,14 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   // The request to come carries the password. A user name such as "admin" is too common to mark the ones after it.
   state.signInValues = [password];
   const triggered = Date.now();
+  const answered = pageStatus(page);
+  // An error page has no form either. Only then is checkUrl asked: asked beside a page that works, it can use up a
+  // session that changes with every answer.
+  const signedIn = async () => {
+    const status = answered();
+    if (status === undefined || status < 400 || (await confirm())) return;
+    throw new Error(`the page that answered the sign-in has the status ${status}; if that is where a sign-in leads here, set a checkUrl that answers with 2xx`);
+  };
   await submit(second, page, config.fields.submit);
 
   let emptySince = 0;
@@ -151,13 +170,13 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   if (!after || after === "again") throw new Error("the login form is still there; the user name or password may be wrong, or a rule refused the request");
   if (after === "in") {
     // The form is gone. Wait a little in case the code field is still to come.
-    if (!config.code || !(await until(page, 5000, codeField))) return;
+    if (!config.code || !(await until(page, 5000, codeField))) return signedIn();
   }
   if (!config.code) throw new Error("the application asks for a code; add `code` to this State");
 
   for (const attempt of [1, 2]) {
     const field = await codeField();
-    if (!field) return;
+    if (!field) return signedIn();
     const value = config.code.from === "totp" ? totp(secret.totp ?? "") : await code(page, attempt);
     if (!value) throw new Error(`no code was given for the message sent at ${new Date(triggered).toISOString()}`);
     state.signInValues.push(value);
@@ -165,7 +184,7 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
     await field.fill(value);
     await remember(page);
     await submit(field, page, config.fields.submit);
-    if (await until(page, 8000, async () => !(await codeField()))) return;
+    if (await until(page, 8000, async () => !(await codeField()))) return signedIn();
   }
   throw new Error("the application did not accept the code");
 }

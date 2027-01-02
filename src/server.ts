@@ -178,7 +178,9 @@ export function createServer(c: Constructor): McpServer {
 
   tool("sign_in", "Signs a State in. When a person is needed, for a code or to sign in themselves, it returns at once with a request id; go on with other States and use status or wait.", z.object({ state }), async (args) => {
     const result = await c.signIn(args.state);
-    if (result.done) return result.ok ? `${args.state} is signed in.${result.detail ? ` ${result.detail}` : ""}` : `Sign-in failed: ${fromApplication(result.detail, 1000)}`;
+    // A page without a password field is all that a form sign-in looks for, so the agent is told how sure that is.
+    const assumed = c.sessions.find((s) => s.name.toLowerCase() === args.state.toLowerCase())?.config.signIn === "form" ? " That is assumed, since the login form is gone. A send_request for something that only a signed-in user gets would confirm it." : "";
+    if (result.done) return result.ok ? `${args.state} is signed in.${result.detail ? ` ${result.detail}` : assumed}` : `Sign-in failed: ${fromApplication(result.detail, 1000)}`;
     return result.request ? `waiting: person request ${result.request.id} (${result.request.kind}) for ${args.state}. Its other calls are refused until the sign-in ends.` : `${args.state} is still signing in. Use wait.`;
   });
 
