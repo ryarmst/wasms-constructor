@@ -299,6 +299,8 @@ If the names of the application must not show up in the DNS of this network, the
 | `hosts` | none | The same for one host. `"*"` stands for each host without a line of its own. |
 | `backOff` | true | Leaves a host alone that says it gets too much, see below |
 
+For a program that asks for a pause between requests to a host, such as 500 ms, set `hosts: { "*": { perSecond: 1 } }`. With `perSecond: 2`, two requests can leave at the same moment.
+
 Scripts, styles, fonts and images that a page loads do not count, and neither do the scripts and source maps that `analyze` fetches. `status` shows how many there were. Nothing slows them down unless you set `filesPerSecond`. Files over it wait, and none is refused.
 
 When a program limits every request, or an application can take only a few, use `all` or `hosts`. Both count files and other requests together, over all States, and hold in any second and any minute, besides the limits above:
@@ -313,7 +315,7 @@ limits:
 
 A write that a page sends when it is only opened, such as a question for news every minute, counts once toward `writes` for each State. Every repetition still counts toward `total`. What is sent during a click counts each time.
 
-Files leave a quarter of each minute to other requests, and a request goes before the files that wait for the same second. Files still wait as long as they take, so pages load slowly: with 30 requests a minute, a page with 50 files needs about two minutes. The files of a page that was left are forgotten. A sign-in host counts only if `hosts` names it. Write a host without its port. One that is not in the scope is an error, unless `unlistedAssets` lets pages ask for others.
+Files leave a quarter of each minute to other requests, and a request goes before the files that wait for the same second. Files still wait as long as they take, so pages load slowly: with 30 requests a minute, a page with 50 files needs about two minutes. `crawl` waits for the scripts and styles of a page. If one call is too short for them, the next call opens the page again and takes from the cache what has arrived. The files of a page that was left are forgotten. A sign-in host counts only if `hosts` names it. Write a host without its port. One that is not in the scope is an error, unless `unlistedAssets` lets pages ask for others.
 
 A host that answers `429` gets nothing for as long as its `Retry-After` says, at most an hour. Without that header it is 10 seconds, and twice as long each time, up to 5 minutes. A `503` can be about one request, so without the header it takes three in a row. Requests that would wait longer than 20 seconds are refused, and files wait. This holds for sign-in hosts too. `status` and the page show it, and the log has it as `back-off`. `backOff: false` turns it off, for example to test a rate limit.
 

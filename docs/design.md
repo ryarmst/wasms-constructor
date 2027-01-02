@@ -323,6 +323,8 @@ The limits are for what the application has to work on: pages, calls and message
 
 A program that limits every request needs one limit for both. `limits.all` holds for the run and `limits.hosts` for each host, over all States. A page can have more files than a minute has room for, so files take at most three quarters of it, and other requests go first when both wait. Otherwise nothing else would get through until the page is complete.
 
+A page is therefore not given up while its scripts wait for a limit. Steps in the browser and `crawl` wait for scripts, styles and the other requests of the page, and not for images and fonts. Otherwise a run at one request a second would take a page that draws itself for an empty one. A call still has to answer in time. `crawl` then keeps the address, and opens it again in the next call for as long as that brings new files.
+
 The constructor also listens to the application. After a `429` it leaves that host alone for as long as `Retry-After` says. A `503` counts only with that header, or when it comes three times in a row, because it can be about a single request. The wait is at most an hour, so that a wrong header does not end the run.
 
 The proxy keeps these files for each State and answers from there. It keeps a file by its name even when the application gives no lifetime, which a browser would not. A script or style without the name of a file is kept when the application calls it `public`. A sign-in empties the cache, and so does a person who hands the State back. Files are never shared between States, since a difference between two States is what the model is meant to show.

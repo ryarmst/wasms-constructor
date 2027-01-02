@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { generateCACertificate } from "mockttp";
-import type { Browser, Locator, Page } from "playwright";
+import type { Browser, Locator, Page, Response } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
 import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
@@ -40,6 +40,8 @@ export interface Options {
   tellApproval?: (approval: Approval) => void;
   /** How long a request is held while someone is watching, in milliseconds. */
   hold?: number;
+  /** How long `crawl` works before it answers, in milliseconds. */
+  crawlFor?: number;
 }
 
 export interface DirectRequest {
@@ -65,6 +67,18 @@ interface Frontier {
   opened: Map<string, number>;
   /** By the first name in the path, how many pages led out of the scope, less those that did not. */
   left: Map<string, number>;
+  /** Pages whose scripts the limits held back until the call ended, and how often. A later call opens them again, with what the cache has by then. */
+  slow: Map<string, number>;
+}
+
+/** A page whose scripts wait for the limits, when the time of a call is over. Without a status, not even its document has arrived. */
+class StillLoading extends Error {
+  constructor(
+    waiting: number,
+    readonly status: number | undefined,
+  ) {
+    super(`still loading, because ${waiting} of its requests wait for the limits`);
+  }
 }
 
 export interface Crawled {
@@ -102,6 +116,8 @@ const SIGN_IN = 20 * 60_000;
 const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is not set)";
 /** Below the time after which MCP clients give up. */
 const ANSWER_WITHIN = 40_000;
+/** How often a page is opened again. One whose scripts have other addresses each time would bring new files for ever. */
+const REOPENED = 10;
 const PER_PATTERN = 3;
 /** Of one path, whatever its parameters. Sorting and filtering a list gives no end of addresses. */
 const PER_PATH = 8;
@@ -409,20 +425,82 @@ export class Constructor {
       const browser = await this.browserOf(runtime);
       const page = await browser.page();
       const since = Date.now();
-      await step(page);
+      const note = await step(page);
       await this.settle(session.name);
       this.sawPage(page.url(), session.name);
       const requests = this.recorder.recent.filter((r) => r.state === session.name && r.at >= since).map((r) => r.line);
       const refused = this.policy.refusals.filter((r) => r.state === session.name && r.at >= since).map((r) => `${r.method} ${r.url}: ${r.rule}`);
-      return { page: await browser.page(), notes: browser.takeMessages(), requests, refused };
+      return { page: await browser.page(), notes: [...(typeof note === "string" ? [note] : []), ...browser.takeMessages()], requests, refused };
     });
   }
 
-  /** Until no request has been open for 300 ms, or 3 seconds, since an event stream never ends. A request held for a person is waited for. */
-  private async settle(state: string) {
+  /**
+   * Until no request has been open for 300 ms, or 3 seconds, since an event stream never ends. A request held for a person is waited for.
+   * So is one that waits for a limit, up to `latest`: otherwise a slow run never sees what a page asks for after it was opened.
+   */
+  private async settle(state: string, latest = Date.now() + 15_000) {
+    // Not by `runtime`, which refuses during a pause. A State is handed back then too.
+    const { proxy } = this.states.get(state.toLowerCase())!;
     let quiet = Date.now();
+    let end = Date.now() + 3000;
     const held = () => this.policy.approvals.held(state) > 0;
-    for (const end = Date.now() + 3000; Date.now() < (held() ? end + 9000 : end) && Date.now() - quiet < 300; await new Promise((r) => setTimeout(r, 50))) if (this.recorder.unsaved(state).open || held()) quiet = Date.now();
+    for (; Date.now() < (held() ? end + 9000 : end) && Date.now() - quiet < 300; await new Promise((r) => setTimeout(r, 50))) {
+      const { code, requests } = proxy.heldBack;
+      if (code + requests) end = Math.max(end, Math.min(Date.now() + 3000, latest));
+      if (this.recorder.unsaved(state).open || code + requests || held()) quiet = Date.now();
+    }
+  }
+
+  /** Opens an address in a State's page. A page that the limits slow down is shown as far as it got. */
+  navigate(state: string, url: string) {
+    return (page: Page) =>
+      this.load(page, this.runtime(state), url, 20_000, Date.now() + 25_000).then(
+        () => undefined,
+        (err: Error) => {
+          if (err instanceof StillLoading && err.status !== undefined) return `The page is ${err.message}. Use browser_wait, then browser_snapshot.`;
+          throw err;
+        },
+      );
+  }
+
+  /** Opens an address and waits for its document, and for the scripts and styles that the limits hold back. What waits for a limit does not use up `patience`. */
+  private async load(page: Page, { proxy }: Runtime, url: string, patience: number, end: number) {
+    const { all, hosts, filesPerSecond } = this.config.limits;
+    // The first scripts of a page ask a moment after its document has arrived.
+    const calm = all || filesPerSecond || Object.keys(hosts).length ? 300 : 0;
+    let quiet = Date.now();
+    let busy = 0;
+    let arrived = false;
+    const check = () => {
+      const { code, requests } = proxy.heldBack;
+      if (code + requests) quiet = Date.now();
+      if (code || !arrived) busy = Date.now();
+      if (Date.now() > end && code + requests) throw new StillLoading(code + requests, status);
+      if (Date.now() - quiet > patience) throw new Error(`it did not load within ${patience / 1000} seconds`);
+      return arrived && Date.now() - busy >= calm;
+    };
+    let response: Awaited<ReturnType<typeof goTo>> | undefined;
+    let failed: Error | undefined;
+    let left = false;
+    let status: number | undefined;
+    const onResponse = (r: Response) => void (r.request().isNavigationRequest() && r.frame() === page.mainFrame() && (status = r.status()));
+    page.on("response", onResponse);
+    // Without a time limit of its own. Whatever is opened next takes its place.
+    goTo(page, url, { waitUntil: "domcontentloaded", timeout: 0 }, undefined, () => left).then(
+      (r) => ((response = r), (arrived = true)),
+      (err: Error) => (failed = err),
+    );
+    try {
+      for (;;) {
+        if (failed) throw failed;
+        // Scripts marked `async` and those that other scripts ask for do not hold the document up.
+        if (check()) return response ?? null;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } finally {
+      left = true;
+      page.off("response", onResponse);
+    }
   }
 
   /** What the address of a page says about routes that no request shows. */
@@ -545,7 +623,7 @@ export class Constructor {
   async crawl(state: string, maxPages: number, start?: string): Promise<Crawled> {
     const runtime = this.runtime(state);
     const { session } = runtime;
-    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map(), left: new Map() });
+    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map(), left: new Map(), slow: new Map() });
     const notOpened: Crawled["notOpened"] = [];
     const add = (address: string, onlyInScripts = false) => {
       const url = withoutAnchor(new URL(address, this.origin));
@@ -575,6 +653,7 @@ export class Constructor {
     return session.use("crawl", async () => {
       session.readOnly = this.policy.protections.readOnlyCrawl;
       const since = Date.now();
+      const within = this.options.crawlFor ?? ANSWER_WITHIN;
       const pages: Crawled["pages"] = [];
       let named: string | undefined;
       try {
@@ -591,15 +670,30 @@ export class Constructor {
           }
         }
         for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && !l.baseUnknown && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
-        while (pages.length < maxPages && !this.policy.paused && Date.now() - since < ANSWER_WITHIN - 8000) {
-          const url: string | undefined = named ?? nextOf(frontier);
+        while (pages.length < maxPages && !this.policy.paused && Date.now() - since < within - 8000) {
+          const again: string | undefined = named ? undefined : frontier.slow.keys().next().value;
+          const url: string | undefined = named ?? again ?? nextOf(frontier);
           named = undefined;
           if (!url) break;
+          const times = frontier.slow.get(url) ?? 0;
+          frontier.slow.delete(url);
           try {
-            const response = await goTo(page, url, { waitUntil: "domcontentloaded", timeout: 8000 });
+            const { files } = session;
+            const before = files.count;
+            const end = since + within - 4000;
+            const response = await this.load(page, runtime, url, 8000, end).catch((err: Error) => err);
+            if (response instanceof StillLoading) {
+              // Opened again only while that brings new files. Otherwise its links are read as far as it got.
+              if (times < REOPENED && (files.count > before || (!times && response.status === undefined))) {
+                frontier.slow.set(url, times + 1);
+                notOpened.push({ url, why: `${response.message}. The next call goes on with it` });
+                break;
+              }
+              if (response.status === undefined) throw response;
+            } else if (response instanceof Error) throw response;
             // Only the route changed, so nothing was loaded and the page draws itself again.
             if (!response) await new Promise((r) => setTimeout(r, 300));
-            await this.settle(session.name);
+            await this.settle(session.name, end);
             const section = sectionOf(url);
             const at = withoutAnchor(new URL(page.url()));
             const outside = /^https?:/.test(at.href) ? this.policy.scope.check({ url: at, classified: classify({ method: "GET", url: at, headers: {}, body: Buffer.alloc(0) }, this.config.reads) }) : undefined;
@@ -613,7 +707,7 @@ export class Constructor {
             frontier.seen.add(at.href);
             frontier.queue = frontier.queue.filter((u) => u !== at.href);
             this.sawPage(page.url(), session.name);
-            pages.push({ url: page.url(), status: response?.status() ?? 0, title: await page.title() });
+            pages.push({ url: page.url(), status: response instanceof StillLoading ? response.status! : (response?.status() ?? 0), title: await page.title() });
             for (const frame of page.frames()) if (/^https?:/.test(frame.url())) for (const link of readHtml(await frame.content(), frame.url()).links) add(link);
           } catch (err) {
             // A download ends a navigation with an error, and was recorded all the same.
@@ -627,7 +721,8 @@ export class Constructor {
       }
       const requests = [...new Set(this.recorder.recent.filter((r) => r.state === session.name && r.at >= since && !r.isPage).map((r) => r.line))];
       const waiting = waitingOf(frontier);
-      return { pages, waiting: waiting.length, fresh: waiting.filter((w) => !frontier.opened.has(w.path) && !frontier.opened.has(w.end) && !isLeaving(frontier, w.url)).length, notOpened, requests };
+      const slow = frontier.slow.size;
+      return { pages, waiting: waiting.length + slow, fresh: waiting.filter((w) => !frontier.opened.has(w.path) && !frontier.opened.has(w.end) && !isLeaving(frontier, w.url)).length + slow, notOpened, requests };
     });
   }
 

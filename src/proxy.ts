@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getLocal, type CompletedRequest, type Mockttp } from "mockttp";
 import { likeness } from "./approvals.js";
-import type { StaticCache } from "./cache.js";
+import { isStatic, type StaticCache } from "./cache.js";
 import { classify, type Classified } from "./classify.js";
 import { bare, outsideOf, PAUSED, type Policy, type Routine } from "./policy.js";
 import { pathForms } from "./rules.js";
@@ -42,7 +42,7 @@ export class StateProxy {
   /** Where a request went that has no answer yet. */
   private readonly sent = new Map<string, URL>();
   /** What the page asked for and no longer wants, while it still waits here. */
-  private readonly waiting = new Map<string, { gone: boolean }>();
+  private readonly waiting = new Map<string, { gone: boolean; for: "code" | "request" | "other" }>();
   private readonly relays: WebSocketRelay[] = [];
   private readonly gate = new Gate();
 
@@ -57,6 +57,12 @@ export class StateProxy {
   ) {
     // HTTP/1.1 towards the browser: a request's framing then shows whether it has a body.
     this.server = getLocal({ https: { key: ca.key, cert: ca.cert }, http2: false, maxBodySize: maxBody, recordTraffic: false });
+  }
+
+  /** What the page still needs to show itself and that a limit holds back: scripts and styles, and its other requests without images and fonts. */
+  get heldBack(): { code: number; requests: number } {
+    const of = (what: string) => [...this.waiting.values()].filter((w) => !w.gone && w.for === what).length;
+    return { code: of("code"), requests: of("request") };
   }
 
   /** What a browser context needs to use this proxy. */
@@ -160,7 +166,8 @@ export class StateProxy {
     }
     if (group === "other") return refuse(`${url.host} is not in scope${policy.wantAsset(url, r.method, destination, state.name) ? "; a person can add it as an asset host" : ""}`);
 
-    const waiting = { gone: false };
+    const isCode = destination ? destination === "script" || destination === "style" : /\.(m?js|css)$/i.test(url.pathname);
+    const waiting = { gone: false, for: isCode ? ("code" as const) : isStatic(url, r.method, destination) ? ("other" as const) : ("request" as const) };
     /** A page that was left would otherwise use up the limit with files that nobody waits for. */
     const spend = async (classified: Classified, held: () => string | undefined, kind: Parameters<Policy["spend"]>[3], routine?: Routine) => {
       this.waiting.set(r.id, waiting);
