@@ -676,6 +676,11 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 | `save_capture` | Writes the traffic since the last save to a HAR file and returns its path with a short summary |
 | `check_rules` | Says what the rules would do with a request, without sending it. For a write without a body it says that rules about fields may decide otherwise. |
 
+A browser tool answers once the page has come to rest: no request has been open for 300 ms, within 3 seconds. Two things are waited for besides, since applications that run in the browser do them late:
+
+- **What a step asks for after a delay.** A click, a typed text, a chosen option or a key often starts a timer, for example to wait until the typing ends, and the request follows when it runs. The timers of at most a second that the page sets while it handles the step are waited for. A timer that it sets at any other time is not, so a page that ticks does not slow a step down, and a step that causes nothing costs one question to the page.
+- **A page that draws itself after it has loaded.** `browser_navigate` and `browser_back` wait while the document has no text, field or picture. A page that is still empty after 3 seconds says so in the answer, with `browser_wait` as the next step.
+
 There are no tools for running code in a page, changing cookies or storage, or rewriting routes.
 
 Extraction also runs without a browser or an agent:
