@@ -7,6 +7,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyze } from "../src/analysis.js";
+import { clientBlock } from "../src/server.js";
 import { classify } from "../src/classify.js";
 import type { Constructor } from "../src/constructor.js";
 import { listen } from "../src/http.js";
@@ -102,7 +103,12 @@ describe("the tools", () => {
     expect(lead("/internal/")).toMatchObject({ kind: "page" });
     expect(lead("/rest/cart/recommended")).toMatchObject({ kind: "path" });
     expect(c.leads.all.find((l) => l.kind === "fields")).toMatchObject({ url: `${app.origin}/rest/visits`, body: ["page"] });
-    expect(JSON.parse(readFileSync(join(c.folder, "client.json"), "utf8")).client.bundles.map((b: { url: string }) => b.url)).toContain(`${app.origin}/admin.js`);
+    const { client } = JSON.parse(readFileSync(join(c.folder, "client.json"), "utf8"));
+    expect(client.bundles.map((b: { url: string }) => b.url)).toContain(`${app.origin}/admin.js`);
+    // The agent cannot read the run folder, so the answer holds the block itself, without the lists that are empty.
+    const block = JSON.parse(/client block of the page's Interface[^\n]*\n<from-application-\w+>\n(.*)\n<\/from-application/.exec(text)![1]!);
+    expect(block).toEqual(Object.fromEntries(Object.entries(client as Record<string, unknown[]>).filter(([, v]) => v.length)));
+    expect(text).not.toContain(c.folder);
   });
 
   it("opens the pages that only a script opens, and leaves what may end the session", async () => {
@@ -168,6 +174,14 @@ describe("the tools", () => {
     const { messages } = await agent.getPrompt({ name: "guide" });
     expect(JSON.stringify(messages)).toContain("Settling a lead");
     expect(await call("guide", {})).toContain("Settling a lead");
+  });
+
+  it("bounds the client block of a large application, and says what is left out", () => {
+    const client = { routes: Array.from({ length: 5000 }, (_, i) => ({ path: `/r/${i}` })), storage: [], messageListeners: [], sinks: [{ type: "innerHTML", description: "x".repeat(50_000) }], bundles: [{ url: "http://a/m.js" }] };
+    const { block, left } = clientBlock(client);
+    expect(JSON.stringify(block).length).toBeLessThan(16_000);
+    expect(block).toMatchObject({ routes: expect.any(Array), bundles: client.bundles });
+    expect(left).toEqual(["1 sinks", `${5000 - block.routes!.length} routes`]);
   });
 
   it("analyzes a recording without the application", async () => {
