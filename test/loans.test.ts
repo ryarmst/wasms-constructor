@@ -93,7 +93,7 @@ let c: Constructor;
 let http: Awaited<ReturnType<typeof listen>>;
 
 async function open(alice = "checkUrl: /api/me, lend: { headers: [X-CSRF], localStorage: [csrf], sessionStorage: [tab] }", scope = "", more = "") {
-  c = await started(config({ ...app, hits: [], messages: [] }, more, `states: [{ name: Alice, signIn: form, secret: alice, ${alice} }, { name: Service, signIn: static, secret: key }, { name: Anonymous }]`, `targets: [{ origin: "${app.origin}" }]${scope}`), memory(SECRETS));
+  c = await started(config({ ...app, hits: [], messages: [] }, `serviceWorkers: true\n${more}`, `states: [{ name: Alice, signIn: form, secret: alice, ${alice} }, { name: Service, signIn: static, secret: key }, { name: Anonymous }]`, `targets: [{ origin: "${app.origin}" }]${scope}`), memory(SECRETS));
   http = await listen(c, 0);
 }
 const api = async (path: string, body?: unknown, token = c.tokens.operator): Promise<Answer> => {

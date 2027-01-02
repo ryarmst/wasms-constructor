@@ -22,7 +22,7 @@ const refused = (url: string) => c.policy.refusals.some((r) => r.url.startsWith(
 
 beforeAll(async () => {
   [app, outside] = await Promise.all([testServer(), testServer()]);
-  c = await started(config(app), {}, { maxBody: 100_000 });
+  c = await started(config(app, "serviceWorkers: true"), {}, { maxBody: 100_000 }); // one of the nine kinds is a fetch in a service worker
 });
 afterAll(async () => {
   await c.stop();

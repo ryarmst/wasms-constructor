@@ -321,6 +321,8 @@ A host that answers `429` gets nothing for as long as its `Retry-After` says, at
 
 The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last, or says with `public` that a script or style is the same for everyone. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
 
+Pages cannot start a service worker. One fetches the files of the whole application ahead, as a script does, so each of them would count: Mealie's used about 180 requests for each State that signed in. `serviceWorkers: true` in `engagement.yaml` allows them, for an application that does not work without.
+
 ## Discover what the traffic does not show
 
 The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is the whole method. The agent reads it with the tool `guide`. The server also offers it as a prompt of that name, for harnesses where a person chooses prompts.

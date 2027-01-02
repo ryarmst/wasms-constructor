@@ -48,6 +48,12 @@ beforeAll(async () => {
     "/a.js": js("fetch('/api/from-page')"),
     "/i.png": [200, "image/png", "png"],
     "/i.svg": [200, "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>"],
+    // What a single-page application does: it fetches its other parts ahead, with links and with a service worker.
+    "/ahead": html('<link rel="prefetch" href="/later.js"><link rel="prefetch" href="/api/later"><script>navigator.serviceWorker?.register("/sw.js")</script>'),
+    "/later.js": js("1"),
+    "/api/later": [200, "application/json", "{}"],
+    "/sw.js": js("addEventListener('install', (e) => e.waitUntil(fetch('/precached.js')))"),
+    "/precached.js": js("2"),
     "/covered": html(COVERED),
     // Without a character set the browser sends another password than the right one.
     "/garbled": html(COVERED.replace('<meta charset="utf-8">', "")),
@@ -142,6 +148,34 @@ describe("limits", () => {
       expect(hits("/a.js")).toHaveLength(3);
     } finally {
       await c.stop();
+    }
+  });
+
+  it("does not count a file that a page fetches ahead, and starts no service worker", async () => {
+    app.hits.length = 0;
+    const c = await started(config(app, "limits: { total: 5 }"));
+    try {
+      const { requests } = await open(c, "/ahead");
+      await until(() => hits("/api/later").length === 1);
+      // The page and what it fetched ahead that is no file. The file counts as one that a page loads.
+      expect(c.policy.used).toMatchObject({ total: 2 });
+      expect(hits("/later.js")).toHaveLength(1);
+      expect([hits("/sw.js"), hits("/precached.js")].map((h) => h.length)).toEqual([0, 0]);
+      expect(requests.join()).not.toContain("later.js");
+      // The request to the application is in the answers of tools, with its status. The file is not.
+      await until(() => c.recorder.recent.some((r) => r.line === "GET /api/later 200"));
+      expect(c.recorder.recent.map((r) => r.line).join()).not.toContain("later.js");
+    } finally {
+      await c.stop();
+    }
+    // An application that needs its service worker can have it, and then what that fetches counts.
+    app.hits.length = 0;
+    const allowed = await started(config(app, "serviceWorkers: true"));
+    try {
+      await open(allowed, "/ahead");
+      await until(() => hits("/precached.js").length === 1);
+    } finally {
+      await allowed.stop();
     }
   });
 

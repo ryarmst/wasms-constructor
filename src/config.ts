@@ -204,6 +204,8 @@ const Config = z.strictObject({
   upstreamProxy: UpstreamProxy.optional(),
   /** Static files that a State has received are not requested again. */
   cache: z.boolean().default(true),
+  /** Whether pages may start a service worker. One fetches every file of the application ahead, and each counts. */
+  serviceWorkers: z.boolean().default(false),
   agent: Agent.optional(),
   states: z.array(State).min(1).refine((s) => new Set(s.map((x) => x.name.toLowerCase())).size === s.length, "State names must differ"),
 }).superRefine((c, ctx) => {

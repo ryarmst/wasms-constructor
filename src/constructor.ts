@@ -355,7 +355,7 @@ export class Constructor {
   }
 
   private async newBrowser({ session, proxy }: Runtime, window: boolean, storageState: StorageState | undefined): Promise<StateBrowser> {
-    return StateBrowser.open(await this.browserFor(window), session.name, proxy.access, this.recorder, { storageState, window, attended: () => session.window });
+    return StateBrowser.open(await this.browserFor(window), session.name, proxy.access, this.recorder, { storageState, window, attended: () => session.window, serviceWorkers: this.config.serviceWorkers });
   }
 
   /** Whether a person could see a window here. */

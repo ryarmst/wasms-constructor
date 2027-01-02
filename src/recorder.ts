@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { isStatic } from "./cache.js";
 
 type Headers = Array<{ name: string; value: string }>;
 
@@ -117,8 +118,12 @@ export class Recorder {
     this.pending.delete(id);
     this.finished.push({ ...exchange, response });
     this.onExchange({ ...exchange, response });
-    if (!/^(script|style|image|font)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest"))) {
-      const url = new URL(exchange.url);
+    // Files that a page loads or fetches ahead say nothing about what it does, and a report has room for 60 lines.
+    const url = new URL(exchange.url);
+    const destination = headerValue(exchange.requestHeaders, "sec-fetch-dest");
+    // Only a file, as for the limits: a request to the application that was fetched ahead was still sent, and its answer counts.
+    const aheadFile = /\bprefetch\b/i.test(headerValue(exchange.requestHeaders, "sec-purpose")) && isStatic(url, exchange.method, destination, true);
+    if (!/^(script|style|image|font)$/.test(destination) && !aheadFile) {
       this.recent.push({ state: exchange.state, by: exchange.by, at: exchange.started, line: `${exchange.method} ${url.pathname}${url.search} ${response.status}`, isPage: /^(document|iframe|frame)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest")) });
       if (this.recent.length > 500) this.recent.shift();
     }

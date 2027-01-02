@@ -27,6 +27,8 @@ export interface BrowserOptions {
   window: boolean;
   /** Whether a person acts in it now, and answers its dialogs. */
   attended: () => boolean;
+  /** Whether pages may start a service worker. */
+  serviceWorkers?: boolean | undefined;
 }
 
 export async function launch(headless = true): Promise<Browser> {
@@ -88,8 +90,8 @@ export class StateBrowser {
     private readonly attended: () => boolean,
   ) {}
 
-  static async open(browser: Browser, state: string, proxy: { server: string; username: string; password: string }, recorder: Recorder, { storageState, window, attended }: BrowserOptions): Promise<StateBrowser> {
-    const context = await browser.newContext({ proxy: { ...proxy, bypass: "<-loopback>" }, ignoreHTTPSErrors: true, acceptDownloads: false, viewport: window ? null : { width: 1280, height: 900 }, ...(storageState ? { storageState } : {}) });
+  static async open(browser: Browser, state: string, proxy: { server: string; username: string; password: string }, recorder: Recorder, { storageState, window, attended, serviceWorkers }: BrowserOptions): Promise<StateBrowser> {
+    const context = await browser.newContext({ proxy: { ...proxy, bypass: "<-loopback>" }, ignoreHTTPSErrors: true, acceptDownloads: false, serviceWorkers: serviceWorkers ? "allow" : "block", viewport: window ? null : { width: 1280, height: 900 }, ...(storageState ? { storageState } : {}) });
     context.setDefaultTimeout(10_000);
     const self = new StateBrowser(context, state, recorder, attended);
     context.on("page", (page) => void self.watch(page));

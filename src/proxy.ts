@@ -180,7 +180,7 @@ export class StateProxy {
     const classified = classify({ method: r.method, url, headers: r.headers, body: sent }, policy.config.reads);
     known = classified;
     // A file that a page loads as a part of itself, or that `analyze` reads. What the agent asks for by name counts and is always sent.
-    const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, destination, classified);
+    const isFile = (!call || call.script === true) && group !== "sign-in" && policy.isFile(r.method, url, destination, classified, /\bprefetch\b/i.test(first(r.headers["sec-purpose"])));
     const key = isFile && !call && policy.config.cache ? state.files.key(url, r.headers) : undefined;
     const { files } = state;
     const fromCache = () => {
@@ -253,7 +253,7 @@ export class StateProxy {
     this.recorder.begin({ id: r.id, state: state.name, by: signingIn ? "sign-in" : call ? "agent" : state.window ? "person" : "page", how: signingIn ? "sign_in" : state.how, started: Date.now(), method: r.method, url: r.url, requestHeaders: list(headers), ...(body?.length ? { requestBody: body } : {}) });
     this.scripts.set(r.id, r.url);
     if (key) this.keep.set(r.id, { files, key, url });
-    this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: permit.rule, kinds: [...classified.kinds], how: state.how, call: state.call });
+    this.recorder.log("request", { id: r.id, state: state.name, group, method: r.method, url: r.url, rule: permit.rule, kinds: [...classified.kinds], how: state.how, call: state.call, ...(isFile ? { file: true } : {}), ...(destination ? { destination } : {}) });
     if (call) call.exchange = r.id;
     return { headers };
   }
