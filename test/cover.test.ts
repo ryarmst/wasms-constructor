@@ -135,6 +135,12 @@ describe("the tools", () => {
     expect(text).toMatch(/1 open leads[\s\S]*PUT .*\/role[\s\S]*body: role[\s\S]*it would be refused: no identity changes/);
   });
 
+  it("says how many leads there are when an offset is behind the last one", async () => {
+    expect(await call("leads", { kind: "request", text: "role", offset: 1 })).toBe("1 open leads, and no more from offset 1 on. The last one is at offset 0.");
+    expect(await call("leads", { kind: "request", text: "role", offset: 150 })).toBe("1 open leads, and no more from offset 150 on. The last one is at offset 0.");
+    expect(await call("leads", { text: "no address has this in it" })).toBe("0 open leads");
+  });
+
   it("settles leads from traffic, and tries a made-up path for a 403", async () => {
     const checkout = lead("/rest/checkout");
     await call("send_request", { state: "Anonymous", method: "POST", url: "/rest/checkout", body: "{}", lead: checkout.id });

@@ -266,7 +266,10 @@ export function createServer(c: Constructor): McpServer {
         const r = c.checkRules(l.method, l.url.replace(/[{}]/g, ""), { "content-type": "application/json" }, l.body.length ? JSON.stringify(Object.fromEntries(l.body.map((b) => [b, 1]))) : "");
         return `${describeLead(l)}${r.action === "allow" ? "" : `\n    it would be refused: ${r.rule}`}`;
       };
-      return `${all.length} ${a.status ?? "open"} leads${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
+      const count = `${all.length} ${a.status ?? "open"} leads`;
+      // An offset behind the last one shows nothing, and "151 to 150" says nothing.
+      if (!shown.length) return all.length ? `${count}, and no more from offset ${a.offset} on. The last one is at offset ${all.length - 1}.` : count;
+      return `${count}${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
     },
   );
 
