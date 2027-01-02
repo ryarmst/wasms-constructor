@@ -218,7 +218,7 @@ export class Recorder {
   }
 
   /** Writes what has finished since the last save: one HAR file and one context file per State. */
-  save(state?: string): Array<{ state: string; har: string; context: string; entries: number; summary: string[] }> {
+  save(state?: string): Array<{ state: string; har: string; context: string; entries: number; addresses: number; statuses: Array<[status: number, count: number]> }> {
     // Until its file is written, everything stays where a later save finds it.
     this.finished.push(...this.takeSockets(state));
     const taken = this.finished.filter((e) => !state || e.state === state).sort((a, b) => a.started - b.started);
@@ -238,9 +238,10 @@ export class Recorder {
       this.finished = this.finished.filter((e) => !written.has(e));
       const context = exchanges.map((e, entry) => ({ entry, id: e.id, state: e.state, by: e.by, how: e.how, scope: e.scope, ...this.takeInitiator(e) }));
       writeFileSync(`${base}.context.jsonl`, `${context.map((c) => JSON.stringify(c)).join("\n")}\n`, { mode: 0o600 });
-      const counts = Map.groupBy(exchanges, (e) => `${e.method} ${new URL(e.url).origin}${new URL(e.url).pathname} ${e.response!.status}`);
+      const addresses = new Set(exchanges.map((e) => `${e.method} ${new URL(e.url).origin}${new URL(e.url).pathname}`)).size;
+      const statuses = [...Map.groupBy(exchanges, (e) => e.response!.status)].map(([status, found]): [number, number] => [status, found.length]).sort(([a], [b]) => a - b);
       this.log("save", { state: name, har: `${base}.har`, entries: exchanges.length });
-      return { state: name, har: `${base}.har`, context: `${base}.context.jsonl`, entries: exchanges.length, summary: [...counts].map(([k, v]) => (v.length > 1 ? `${k} (${v.length} times)` : k)) };
+      return { state: name, har: `${base}.har`, context: `${base}.context.jsonl`, entries: exchanges.length, addresses, statuses };
     });
     shareCaptures(this.folder);
     return saved;
