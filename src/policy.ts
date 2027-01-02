@@ -4,8 +4,7 @@ import type { Classified } from "./classify.js";
 import type { Config, Protections, RuleConfig } from "./config.js";
 import type { Reach } from "./dialer.js";
 import { isStatic } from "./cache.js";
-import { onlySignsIn } from "./identity.js";
-import { decide, pathForms, portOf, type Decision } from "./rules.js";
+import { decide, portOf, type Decision } from "./rules.js";
 import type { Recorder } from "./recorder.js";
 import { Scope, type Exclusion, type ScopeVerdict } from "./scope.js";
 
@@ -69,8 +68,6 @@ export class Policy {
   private readonly budgets = new Map<string, Budget>();
   readonly backOff = new BackOff();
   private readonly targets: Array<{ host: string; port: number; secure: boolean; public: boolean }>;
-  /** Where the States sign in: the path of each `loginUrl`, and what `loginRequests` names. */
-  private readonly signIns: RegExp[];
 
   /** Called for each refused request. */
   onRefuse: (refusal: Omit<Refusal, "at">, classified?: Classified) => void = () => {};
@@ -98,9 +95,6 @@ export class Policy {
     const { perMinute, perSecond, filesPerSecond } = config.limits;
     this.recent = [new Window(perMinute, 60_000, `${perMinute} requests a minute`), new Window(perSecond, 1000, `${perSecond} requests a second`)];
     this.recentFiles = filesPerSecond ? [new Window(filesPerSecond, 1000, `${filesPerSecond} files a second`)] : [];
-    const first = config.scope.targets[0]?.origin;
-    const exactly = (path: string) => new RegExp(`^${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-    this.signIns = config.states.flatMap((s) => [...(URL.canParse(s.loginUrl, first) ? [exactly(new URL(s.loginUrl, first).pathname)] : []), ...(s.loginRequests ? [new RegExp(s.loginRequests, "i")] : [])]);
     this.targets = config.scope.targets.map((t) => ({ u: new URL(t.origin), t })).map(({ u, t }) => ({ host: bare(u.hostname), port: portOf(u), secure: u.protocol === "https:", public: t.public }));
   }
 
@@ -144,21 +138,8 @@ export class Policy {
     return this.byRules(method, url, classified);
   }
 
-  /**
-   * Whether a request is a sign-in and no change: a POST to where a State signs in, with a password and nothing else
-   * that names a credential or a privilege. It gives no account a new password, so it is no change of identity.
-   */
-  private signsIn(method: string, url: URL, { identity }: Classified): boolean {
-    if (!identity || method.toUpperCase() !== "POST" || !onlySignsIn(identity) || !this.isTarget(url)) return false;
-    return pathForms(url.pathname).permitted.every((p) => this.signIns.some((re) => re.test(p)));
-  }
-
   /** What the rules say, for something that the scope was asked about already. */
   byRules(method: string, url: URL, classified: Classified): Decision {
-    if (this.signsIn(method, url, classified)) {
-      const { identity: _, ...rest } = classified;
-      classified = rest;
-    }
     const decision = decide(this.rules, { method, url, classified });
     return decision.action === "ask" && !this.protections.approvals ? { ...decision, action: "allow", rule: `${decision.rule}, approvals are off` } : decision;
   }

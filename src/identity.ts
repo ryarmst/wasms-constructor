@@ -23,9 +23,6 @@ const FIELDS = new Set([
 /** Flags such as `canManage`, `can_invite` and `can-organize`. Not `cancel`, `canvas` or `canonical`. */
 const FLAG = /^[Cc]an(?:[A-Z]|[-_][A-Za-z])/;
 
-/** What a sign-in sends: a password, and an address where the name would be. */
-const SIGN_IN = new Set(["password", "passwd", "pwd", "email", "emailaddress"]);
-const PASSWORD = new Set(["password", "passwd", "pwd"]);
 
 /** Whether a field is one of them. `normalised` is the name as `normaliseField` leaves it. */
 export const isIdentityField = (name: string, normalised: string) => FIELDS.has(normalised) || FLAG.test(name);
@@ -40,16 +37,18 @@ const word = (...words: string[]) => {
 const NAMES = [
   // `/users/5/role`, `assignUserRole`, `user.setRole`, `/user-roles`. Not `/recipes/casserole` or `controlExport`.
   word("role", "roles"),
-  "(?<![A-Za-z])(?:user|admin|member|group|set|assign|change|update)roles?(?![a-z])",
-  // No other word holds these, so they count wherever they are: `/resetpassword`, `changePassword`, `/users/1/permissions`.
-  "[Pp][Aa][Ss][Ss][Ww](?:[Oo][Rr])?[Dd]|[Pp]ermission|PERMISSION|[Pp]rivilege|PRIVILEGE",
   // The second factor: `/account/mfa/enable`, `setupTotp`, `/2fa`, `disableTwoFactor`.
-  word("mfa", "2fa", "totp", "twofactor", "two-factor", "two_factor", "twoFactor"),
-  // A token that signs in without a password: `/users/api-tokens`, `createApiKey`, `/personal_access_tokens`.
-  "[Aa][Pp][Ii][-_]?(?:[Tt]oken|[Kk]ey|TOKEN|KEY)|[Pp]ersonal[-_]?[Aa]ccess[-_]?[Tt]oken",
+  word("mfa", "2fa", "totp"),
 ];
 /** In a path or in the name of an operation. */
-const NAME = new RegExp(NAMES.join("|"));
+const WORDS = new RegExp(NAMES.join("|"));
+/**
+ * No other word holds these, so they count wherever they are and however they are written: `/resetpassword`,
+ * `changePassword`, `/users/1/PERMISSIONS`. And a token that signs in without a password: `/users/api-tokens`,
+ * `createApiKey`, `/PERSONAL_ACCESS_TOKEN`. And a role with what it belongs to: `/user-roles` is a word of its own, `/USERROLE` is here.
+ */
+const ANYWHERE = /passw(?:or)?d|permission|privilege|two[-_]?factor|api[-_]?(?:token|key)|personal[-_]?access[-_]?token|(?<![a-z])(?:user|admin|member|group|set|assign|change|update)roles?(?![a-z])/i;
+const NAME = { test: (s: string) => WORDS.test(s) || ANYWHERE.test(s) };
 
 const PEOPLE = "users?|members?";
 /** The names under which an application has the account of whoever asks. What is sent there is one's own, so its fields decide. */
@@ -79,11 +78,5 @@ export function identityNames(paths: readonly string[], operations: readonly str
   const path = paths.find((p) => NAME.test(p) || ACCOUNTS.test(p));
   return [...(path === undefined ? [] : [path]), ...operations.filter((o) => NAME.test(o) || ACCOUNT_CALL.test(o))];
 }
-
-/** Whether all that makes it one is what a sign-in sends. A new password or a role beside it is more than that. */
-export const onlySignsIn = ({ fields, names }: IdentityChange) => {
-  const sent = fields.map((f) => f.toLowerCase().replace(/[_\-\s]/g, ""));
-  return !names.length && sent.some((f) => PASSWORD.has(f)) && sent.every((f) => SIGN_IN.has(f));
-};
 
 export const describeIdentity = ({ fields, names }: IdentityChange) => [...fields.map((f) => `the field ${f}`), ...names].slice(0, 5).join(", ");

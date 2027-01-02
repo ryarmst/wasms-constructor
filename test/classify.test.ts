@@ -179,6 +179,10 @@ describe("the rules of the design", () => {
     ["a changed user whose fields say nothing", json({ fullName: "x" }, { path: "/api/users/7", method: "PATCH" })],
     ["a new password of Mealie", json({ currentPassword: "a", newPassword: "b" }, { path: "/api/users/password", method: "PUT" })],
     ["an API token of Mealie", json({ name: "trial token" }, { path: "/api/users/api-tokens" })],
+    ["a token in capitals", json({ name: "x" }, { path: "/api/PERSONAL_ACCESS_TOKEN" })],
+    ["a second factor in mixed case", json({ on: true }, { path: "/api/account/Two-Factor/enable" })],
+    ["a role in capitals", json({ name: "x" }, { path: "/api/USERROLE" })],
+    ["permissions in mixed case", json({ name: "x" }, { path: "/api/pErmissions" })],
     ["one's own address", json({ email: "new@example.test" }, { path: "/api/users/me", method: "PATCH" })],
     ["one's own password", json({ password: "x" }, { path: "/api/profile", method: "PUT" })],
     ["an address in a form", { type: "application/x-www-form-urlencoded", path: "/settings", body: "user%5Bemail%5D=new%40example.test" }],
@@ -203,7 +207,7 @@ describe("the rules of the design", () => {
     expect(classify(facts({ method: "GET", path: "/api/admin/users?role=admin" })).identity).toBeUndefined();
   });
 
-  it("takes the request that a State signs in with for no change, also where loginRequests names it", () => {
+  it("holds a sign-in that is sent outside the sign_in tool, also where the State signs in", () => {
     const states = 'states: [{ name: A }, { name: B, signIn: form, secret: b, loginUrl: "/sign-in", loginRequests: "^/api/auth/token$" }]';
     const policy = new Policy(parseConfig(`name: t\nscope: { targets: [{ origin: "http://127.0.0.1" }] }\n${states}\n${RULES}`), new Recorder(mkdtempSync(join(tmpdir(), "identity-"))));
     const asked = (r: Input) => {
@@ -211,9 +215,9 @@ describe("the rules of the design", () => {
       return policy.decide(f.method, f.url, classify(f)).rule;
     };
     const token = { type: "multipart/form-data; boundary=b", body: '--b\r\nContent-Disposition: form-data; name="username"\r\n\r\nalice@example.test\r\n--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nx\r\n--b\r\nContent-Disposition: form-data; name="remember_me"\r\n\r\ntrue\r\n--b--\r\n' };
-    expect(asked({ ...token, path: "/api/auth/token" })).toBe("other writes");
-    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/sign-in" }))).toBe("other writes");
-    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/login" }))).toBe("other writes");
+    expect(asked({ ...token, path: "/api/auth/token" })).toBe(no.slice(5));
+    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/sign-in" }))).toBe(no.slice(5));
+    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/login" }))).toBe(no.slice(5));
     expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/api/users/register" }))).toBe(no.slice(5));
     expect(asked(json({ email: "alice@example.test" }, { path: "/sign-in" }))).toBe(no.slice(5));
     expect(asked(json({ username: "alice", password: "x", admin: true }, { path: "/api/auth/token" }))).toBe(no.slice(5));

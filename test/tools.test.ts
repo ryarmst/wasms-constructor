@@ -151,12 +151,11 @@ it("reuses a token only from the browser, and only at its origin", async () => {
   expect(Object.keys(headers).filter((h) => h.includes("wasms") || h.startsWith("proxy"))).toEqual([]);
 });
 
-it("takes a sign-in for what it is, and a new password beside it for a change of identity", async () => {
+it("holds a sign-in that is asked about outside the sign_in tool", async () => {
   const before = app.hits.length;
   const form = { "content-type": "application/x-www-form-urlencoded" };
-  expect(await call("check_rules", { method: "POST", url: "/login", headers: form, body: "username=alice&password=x" })).toBe("Allowed: other writes\nKind: write");
+  expect(await call("check_rules", { method: "POST", url: "/login", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
   expect(await call("check_rules", { method: "POST", url: "/login", headers: form, body: "username=alice&password=x&newPassword=y" })).toBe("Refused: no identity changes (needs a person's approval)\nKind: write\nLooks like a change of identity: the field password, the field newPassword");
-  // Only where a State signs in, and only as a form does it.
   expect(await call("check_rules", { method: "POST", url: "/api/session", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
   expect(await call("check_rules", { method: "PUT", url: "/login", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
   expect(await call("check_rules", { method: "POST", url: "/login%2Fprofile", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
