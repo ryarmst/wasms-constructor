@@ -1,6 +1,6 @@
 # wasms-constructor: design
 
-Status: revised 2026-12-28. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and the first four steps of **C3**, scope, secrets, the operator interface and lending; the rest is proposed. This revision settles who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
+Status: revised 2027-01-02. **Phase C1 is built** except for its shopfront run, **C2** except for computed sign-in and its measurements, and all six steps of **C3**. C4, C5 and what is marked as not built are proposed. The revision of 2026-12-28 settled who supplies the scope and the secrets, and how a signed-in session reaches the scan engine ([Orchestrator #18](https://github.com/ryarmst/The-Orchestrator/issues/18) and [#19](https://github.com/ryarmst/The-Orchestrator/issues/19)). [The last section](#changes) lists what changed and why.
 
 ## Purpose
 
@@ -547,6 +547,8 @@ Until M8 exists, a person can save selected items from Burp and hand the file to
 | **Computed** | HMAC signatures and WS-Security digests, using the recipe in the WASMS model and `computeValue` from `@wasms/core`. |
 | **Person** | For SSO, push approval and CAPTCHA. The person signs in to that State's browser context, and the agent continues with the session. |
 
+A form sign-in begins once the scripts of the login page have run and the page has stopped loading, since an application may empty the fields when its scripts take the form over.
+
 During a sign-in, the rules are relaxed only for the requests of the sign-in itself on target hosts, so the password rule does not block the login.
 
 A form sign-in counts as done when the login form, and the code field if there is one, are gone. An error page has neither, so a page that the server sends in answer with a status of 400 or more is a failure, unless `checkUrl` answers with 2xx. `checkUrl` is not asked otherwise, because a request beside a page that works can use up a session that changes with every answer. An error page with status 200 still passes, so the agent is told that success is assumed.
@@ -665,17 +667,17 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 | Tool | Does |
 | --- | --- |
 | `guide` | Returns the agent guide. Most harnesses do not show a server's prompts to the model. |
-| `status` | States with owner and session, person requests, remaining limits, refused and approved requests, open leads, traffic not yet saved |
+| `status` | States with owner and session, person requests, remaining limits, refused and approved requests, counts of leads, traffic not yet saved |
 | `sign_in` | Signs a State in, or returns `waiting` with a person request |
 | `ask_person` | Raises a `code` or `act` request for a field or page of a State |
-| `wait` | Returns when a person request is answered, or after 45 seconds |
+| `wait` | Returns when a person answered or decided something or a sign-in ended, or after at most 45 seconds |
 | `browser_*` | Navigate, go back, snapshot, click, type, fill a form, select, press a key, wait. Nine small tools on stable Playwright, each with a `state` argument. |
-| `send_request` | Sends one request as a State: method, URL, headers and body, or the output of `render_request` from `wasms mcp`, with its session values filled in |
+| `send_request` | Sends one request as a State: method, URL, headers and body. The State's cookies and tokens are added. |
 | `send_message` | Opens a WebSocket as a State, sends messages one after another, returns what passed, and closes it. It connects through the relay, so the scope, the rules, the limits and the recording are those of a page's messages. It stops at the first message that is refused. |
 | `crawl` | Visits links as a State within a page limit, without a model |
 | `analyze` | Extracts leads from the collected scripts and responses. Files are for the command below only, so the agent cannot name one. |
 | `leads` | Lists, adds and settles leads |
-| `save_capture` | Writes the traffic since the last save to a HAR file and returns its path with a short summary |
+| `save_capture` | Writes the traffic since the last save to HAR files, one for each State, and returns counts and the file names |
 | `check_rules` | Says what the rules would do with a request, without sending it. For a write without a body it says that rules about fields may decide otherwise. |
 
 A browser tool answers once the page has come to rest: no request has been open for 300 ms, within 3 seconds. Two things are waited for besides, since applications that run in the browser do them late:
@@ -723,22 +725,23 @@ HAR has no place for WebSocket messages. The constructor saves them as Chrome's 
 | Needed | State in WASMS | Until then |
 | --- | --- | --- |
 | Query tools, `render_request` | Done (L1) | |
-| HAR, Burp and OpenAPI import | Done, as commands | `save_capture` returns the command to run |
-| State, sender and discovery method from the context file | **Missing, and not in the plan.** The importer attributes traffic by recognising sign-ins, so SSO sessions become Unattributed. | Correct it by hand |
+| HAR, Burp and OpenAPI import | Done, as commands and as `ingest_capture` | |
+| State from the context file | Done. The importer reads the State of each entry from it. | |
+| Sender and discovery method from the context file | **Missing.** The importer reads only the State. | The context file stays in the run folder |
 | Script bodies kept and hashed by content | **Missing, and not in the plan** | Kept in the run folder |
 | A link from a script position to an Interaction | **Missing.** `client.calls` can name only an Interface. | `provenance.sourceRef` on the Interaction |
 | A Workflow step that asks the tester for a value | **Partly there.** Observations can say a value is `external` ("supplied by the tester at run time, e.g. an OTP"), but a Workflow step's bindings cannot. | The sign-in recipe stays in `engagement.yaml` |
 | The suggestion queue, with tools to list, claim and settle suggestions | Planned with M8 and L2, not started | The State's own window, or a file of selected Burp items |
-| `propose_changes` | L2, not started | Edit an application folder |
-| `ingest_capture`, `map_traffic`, the mapping checks | L3, not started | GraphQL and SOAP cannot be mapped from traffic without a script |
+| `propose_changes` | Done (L2) | |
+| `ingest_capture`, `map_traffic`, the mapping checks | Done (L3) | |
 | `gaps`, `record_gap`, how an Interaction was found | L4, not started | Leads stay in the run folder |
 | Engagements, `excludes` and `scopeOf` | Done | |
 | `@wasms/core` and `@wasms/materialize` as packages | Private, not published. **First in order,** because computed sign-in waits for it. | No computed sign-in. The selection of Interactions by an Engagement is copied here. |
 | Computation steps in Workflows ([ADR 0028](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/decisions/0028-computation-steps.md)) | Done in the model. WASMS does not run Workflows. | Computed sign-in here has to run them, for example to decode a token taken from a page |
 
-Building the constructor first is useful for REST applications. For the full loop, L3 is the part that matters most. Discovery beyond the crawl depends on L2, and would gain from moving `record_gap` forward from L4.
+With L1 to L3 of WASMS done, an agent can map what it captured. Discovery beyond the crawl would gain from moving `record_gap` forward from L4.
 
-Two rows are in no plan: State, sender and discovery method on import, and script bodies by hash. They change WASMS, so each needs [an issue on the Orchestrator's board](https://github.com/ryarmst/The-Orchestrator/blob/main/CONTRIBUTING.md) first.
+Two rows are in no plan: sender and discovery method on import, and script bodies by hash. They change WASMS, so each needs [an issue on the Orchestrator's board](https://github.com/ryarmst/The-Orchestrator/blob/main/CONTRIBUTING.md) first.
 
 ## Phases
 
@@ -812,6 +815,10 @@ The count of plain requests comes from a text search, so it leaves out what only
 
 | Change | Reason |
 | --- | --- |
+| A page that answers a form sign-in with a status of 400 or more is a failure, unless `checkUrl` answers with 2xx | An error page has no password field, so it passed for a success |
+| `identityChange` goes by the fields of the body as well as by the path, and a sign-in outside `sign_in` is held | A list of paths and fields let account changes through (Mealie trial) |
+| A step in the browser waits for the timers that it sets, and a navigation for an empty page to draw | Requests and content came after the answer |
+| The answers of `leads` and `save_capture` are shorter, and `send_request` refuses a path with `{}` in it | Answers grew with the run, and a gap of a lead was sent as it was |
 | `send_message` | In the example shop, a customer can follow another's order over a WebSocket. No agent could find it, because a page sends only the order it was allowed to read. |
 
 ### 2027-01-01
@@ -894,7 +901,7 @@ The [previous version](https://github.com/ryarmst/wasms-constructor/blob/76aea85
 - Person requests, SMS codes, State ownership, testing side by side, and the extensions. Burp traffic reaches the model only as suggestions, which WASMS queues.
 - The dialer, the WebSocket relay, the `opaque` kind, and rules for reads that act.
 
-**From Gemini's review**
+**From Gemini's review** ([the review itself](https://github.com/ryarmst/wasms-constructor/blob/ef340eb/docs/design-review-2026-12-27.md))
 
 | Finding | Outcome |
 | --- | --- |
