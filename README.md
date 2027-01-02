@@ -2,7 +2,15 @@
 
 Lets a language model explore a running web application and record what it exposes, for building a [WASMS](https://github.com/ryarmst/Web-Application-Surface-Area-Specification) model. The model gets a browser and a request tool for each test identity (a *State*). Everything they send goes through one proxy, which applies rules set by a person.
 
-The [design](docs/design.md) explains why it is built this way. Phases C1, C2 and C3 are built, except computed sign-in. It was tried on local test applications only. A target on the internet has to be [marked as one](#test-an-application-on-the-internet).
+Phases C1, C2 and C3 of the [design](docs/design.md#phases) are built, except computed sign-in. It was tried on local test applications only. A target on the internet has to be [marked as one](#test-an-application-on-the-internet).
+
+| Read | For |
+| --- | --- |
+| This file | Running it: the web page, sign-in, scope, the container, limits and what it writes |
+| [The engagement file](docs/engagement.md) | Every setting of `engagement.yaml` and of the secrets file |
+| [Agent guide](docs/agent-guide.md) | The method that the agent follows. The tool `guide` returns it. |
+| [Design](docs/design.md) | Why it is built this way, how requests are classified, and what changed |
+| [`examples/shopfront.yaml`](examples/shopfront.yaml) | An engagement to copy |
 
 ## Run it
 
@@ -25,6 +33,28 @@ claude mcp add wasms -- node <WASMS repository>/packages/cli/dist/cli.js mcp --s
 ```
 
 [Map an application with an agent](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/agent-mapping.md) has every step from here to a reviewed model, for Claude Code and for other MCP clients. Start the agent in a folder of its own, not beside `engagement.yaml`: an agent that can read files would find the operator token in `runs/<name>/tokens.json`.
+
+## The agent's tools
+
+| Tool | Does |
+| --- | --- |
+| `guide` | Returns the agent guide |
+| `status` | States, person requests, remaining limits, refused and approved requests, counts of leads and of traffic not yet saved |
+| `sign_in` | Signs a State in, or returns `waiting` when a person is needed |
+| `ask_person` | Asks a person for a code, which goes into a field that the agent does not see, or to do something |
+| `wait` | Returns when something that a person or a sign-in does has changed, or after at most 45 seconds |
+| `browser_navigate`, `browser_back`, `browser_snapshot` | Open an address, go back, or read the page as text with a reference for each element |
+| `browser_click`, `browser_type`, `browser_fill_form`, `browser_select`, `browser_press_key` | Act on an element or press a key |
+| `browser_wait` | Waits for a text or for some seconds |
+| `send_request` | Sends one request as a State, with its cookies and tokens |
+| `send_message` | Opens a WebSocket as a State, sends messages and returns what passed |
+| `crawl` | Opens links as a State and changes nothing |
+| `analyze` | Reads the recorded scripts and answers, and adds leads |
+| `leads` | Lists, adds and settles what may exist and is not confirmed yet |
+| `save_capture` | Writes the traffic since the last save to HAR files, and returns counts and the file names |
+| `check_rules` | Says what the scope and the rules would do with a request, without sending it |
+
+The server also offers the guide as a prompt named `guide`.
 
 ## Watch and decide
 
@@ -114,6 +144,14 @@ node dist/cli.js answer engagement.yaml <id>
 ```
 
 `approve` allows once, unless it gets `--for-run`, `--always` or `--refuse`.
+
+## Sign in with a form
+
+A State with `signIn: form` is filled in from its secret, on the page at `loginUrl` (`/login` unless it says otherwise). The constructor types once the page's scripts have run and it has stopped loading. Set `fields` when it does not find the fields or the button.
+
+The sign-in worked when the login form, and the code field if there is one, are gone. A page that the server sends in answer with a status of 400 or more is a failure, unless `checkUrl` answers with 2xx. An error page with status 200 still passes, so the answer of `sign_in` says that success is assumed.
+
+A second factor comes from `code`: `{ from: totp }`, or `{ from: person, via: sms }` for a code that a person types.
 
 ## Sign in yourself, or take a State over
 
@@ -330,19 +368,19 @@ Files leave a quarter of each minute to other requests, and a request goes befor
 
 A host that answers `429` gets nothing for as long as its `Retry-After` says, at most an hour. Without that header it is 10 seconds, and twice as long each time, up to 5 minutes. A `503` can be about one request, so without the header it takes three in a row. Requests that would wait longer than 20 seconds are refused, and files wait. This holds for sign-in hosts too. `status` and the page show it, and the log has it as `back-off`. `backOff: false` turns it off, for example to test a rate limit.
 
-The cache makes that less likely. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last, or says with `public` that a script or style is the same for everyone. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
+A file that a page fetches ahead, as with `<link rel="prefetch">`, is a file of the page too.
+
+The cache saves requests. A file that a State has received is not requested again until the State signs in anew, a person had it, or the run stops. Each State has its own cache, because the application may give them different files. What the agent requests with `send_request` is always sent. Not kept are files marked `no-store` or `no-cache`, files that set a cookie or vary by cookie, and answers without a file name such as `.js` or `.png`, unless the application says how long they last, or says with `public` that a script or style is the same for everyone. A file from the cache is in the log as `from-cache`, and not in the HAR file a second time. `cache: false` turns it off.
 
 Pages cannot start a service worker. One fetches the files of the whole application ahead, as a script does, so each of them would count: Mealie's used about 180 requests for each State that signed in. `serviceWorkers: true` in `engagement.yaml` allows them, for an application that does not work without.
 
 ## Discover what the traffic does not show
 
-The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is the whole method. The agent reads it with the tool `guide`. The server also offers it as a prompt of that name, for harnesses where a person chooses prompts.
+The agent has three tools for this. [The agent guide](docs/agent-guide.md) has the method.
 
-| Tool | Does |
-| --- | --- |
-| `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. The same page of another project or branch waits behind pages that are new, and links that lead out of the scope come last. |
-| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. If it takes longer than 40 seconds, the next call returns the result. The answer holds the `client` block for WASMS. |
-| `leads` | Lists, adds and settles what may exist and is not confirmed yet |
+- `crawl` opens links as a State, also routes behind `#` such as `/#/orders`, but not links that a script turns into a write. It clicks nothing and sends no form. It opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. The same page of another project or branch waits behind pages that are new, and links that lead out of the scope come last.
+- `analyze` reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. If it takes longer than 40 seconds, the next call returns the result. The answer holds the `client` block for WASMS.
+- `leads` lists, adds and settles what may exist and is not confirmed yet.
 
 Some applications have one address for everything and a parameter that chooses, such as `/index.php?action=order.edit`. Each fixed value of such a parameter is a lead of its own. The names that count are in `src/dispatch.ts`, for example `action`, `page`, `do` and `cmd`. Rules with `operation` see the values of `action`, `act`, `do`, `op`, `operation`, `cmd`, `command`, `task` and `method`.
 
@@ -382,7 +420,6 @@ HAR files contain the test passwords and codes that were sent. Use accounts made
 - Very large front ends take long: about 30 seconds and 2.5 GB of memory for 28 MB of scripts. Reading stops after 60 seconds and says that the results are incomplete. Single scripts over 12 MB are left out.
 - A harness with a shell that runs outside the [container](#keep-the-agent-inside) can go around the proxy and read the run folder.
 - The container was tested with Docker on Linux only.
-- `wasms import har` guesses the State of an entry from its cookies. The context file has the right one.
 - Script positions are missing for requests from workers and for the first requests of a new window.
 
 ## Test it
