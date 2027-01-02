@@ -24,6 +24,8 @@ It prints the address of its web page and the command that adds it to Claude Cod
 claude mcp add wasms -- node <WASMS repository>/packages/cli/dist/cli.js mcp --store ./store --captures runs/<name>/captures
 ```
 
+[Map an application with an agent](https://github.com/ryarmst/Web-Application-Surface-Area-Specification/blob/main/docs/agent-mapping.md) has every step from here to a reviewed model, for Claude Code and for other MCP clients. Start the agent in a folder of its own, not beside `engagement.yaml`: an agent that can read files would find the operator token in `runs/<name>/tokens.json`.
+
 ## Watch and decide
 
 The address of the web page contains the operator token, so keep it from the agent. The page shows what waits for you, the States, the scope, the rules and the log. It can pause, resume and stop the run.
