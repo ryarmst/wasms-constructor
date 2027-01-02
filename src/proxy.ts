@@ -7,7 +7,7 @@ import { bare, outsideOf, PAUSED, type Policy, type Routine } from "./policy.js"
 import { pathForms } from "./rules.js";
 import { isScript, type Recorder } from "./recorder.js";
 import { Gate } from "./gate.js";
-import { WebSocketRelay } from "./relay.js";
+import { WebSocketRelay, type Heard, type Talk } from "./relay.js";
 import type { Dialer } from "./dialer.js";
 import { LENT, type StateSession } from "./state.js";
 
@@ -133,6 +133,11 @@ export class StateProxy {
         return outcome;
       },
     };
+  }
+
+  /** Says something over a WebSocket of its own. */
+  talk(url: URL, talk: Talk): Promise<Heard> {
+    return this.relays[url.protocol === "wss:" ? 1 : 0]!.talk(url, talk);
   }
 
   private async before(r: CompletedRequest) {
