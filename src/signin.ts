@@ -76,12 +76,17 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   const page = await browser.page();
   state.signInValues = [username, password];
   typed([username, password]);
-  // Not until the document is ready: scripts that a limit holds back keep it from that, and the form is waited for below.
+  // Not until the document is ready: scripts that a limit holds back keep it from that for longer than a navigation may take.
+  // The form is waited for below, for as long as the limits hold them back.
   await goTo(page, loginUrl, { waitUntil: "commit" });
 
   const passwordField = () => visible(page, config.fields.password ? [config.fields.password] : PASSWORD);
   const codeField = () => visible(page, config.fields.code ? [config.fields.code] : CODE);
-  const nameField = await until(page, 10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME), slowed);
+  const findName = () => visible(page, config.fields.username ? [config.fields.username] : USERNAME);
+  // A form that the server sent is there before the scripts that handle it. Sent then, it would go to the wrong place.
+  // Not `readyState`: it says "interactive" before the deferred scripts have run.
+  const parsed = () => page.evaluate(() => ((performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.domContentLoadedEventEnd ?? 1) > 0);
+  const nameField = (await until(page, 10_000, async () => (await parsed()) && (await findName()), slowed)) || (await findName());
   if (!nameField) throw new Error(`no user name field on ${loginUrl}; set fields.username`);
   await nameField.fill(username);
   let second = await passwordField();
