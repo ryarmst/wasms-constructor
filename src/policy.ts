@@ -176,8 +176,8 @@ export class Policy {
   }
 
   /** Whether a page loads this as a part of itself. It does not count against the limits. */
-  isFile(method: string, url: URL, destination: string, classified: Classified): boolean {
-    return classified.kinds.has("read") && isStatic(url, method, destination);
+  isFile(method: string, url: URL, destination: string, classified: Classified, prefetched = false): boolean {
+    return classified.kinds.has("read") && isStatic(url, method, destination, prefetched);
   }
 
   /** Adds what tells the application whose requests these are. */

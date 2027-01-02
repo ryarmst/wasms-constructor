@@ -117,7 +117,8 @@ export class Recorder {
     this.pending.delete(id);
     this.finished.push({ ...exchange, response });
     this.onExchange({ ...exchange, response });
-    if (!/^(script|style|image|font)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest"))) {
+    // Files that a page loads or fetches ahead say nothing about what it does, and a report has room for 60 lines.
+    if (!/^(script|style|image|font)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest")) && !/\bprefetch\b/i.test(headerValue(exchange.requestHeaders, "sec-purpose"))) {
       const url = new URL(exchange.url);
       this.recent.push({ state: exchange.state, by: exchange.by, at: exchange.started, line: `${exchange.method} ${url.pathname}${url.search} ${response.status}`, isPage: /^(document|iframe|frame)$/.test(headerValue(exchange.requestHeaders, "sec-fetch-dest")) });
       if (this.recent.length > 500) this.recent.shift();

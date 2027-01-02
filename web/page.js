@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const KEY = "operator-token";
 const LOG_LINES = 400;
-const NOISE = new Set(["request", "websocket-message", "tool-done", "secret"]);
+const NOISE = new Set(["request", "from-cache", "websocket-message", "tool-done", "secret"]);
 
 /** Characters that change how a line reads without being seen are written out. */
 const show = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
