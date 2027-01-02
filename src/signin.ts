@@ -24,6 +24,8 @@ export interface SignInContext {
   code: (page: Page, attempt: number) => Promise<string | undefined>;
   /** Whether requests of this State wait for a limit now. The time that they do is not the page's. */
   slowed?: () => boolean;
+  /** Whether a request of this State is on its way or waits for a limit now. */
+  loading?: () => boolean;
 }
 
 /** The longest that a sign-in waits for files which the limits hold back. */
@@ -50,6 +52,25 @@ async function until<T>(page: Page, within: number, look: () => Promise<T | unde
   return undefined;
 }
 
+/**
+ * Until the page has asked for nothing for half a second. An application that the server draws shows its form before its
+ * scripts have taken it over, and they empty the fields when they do. Five seconds at most, since an event stream never
+ * ends, and longer only while the limits hold back what the page asks for.
+ */
+async function calm(page: Page, loading: () => boolean, slowed?: () => boolean) {
+  let quiet = Date.now();
+  await until(page, 5000, async () => ((loading() ? (quiet = Date.now()) : quiet), Date.now() - quiet >= 500), slowed);
+}
+
+/** Types into a field, again if the page emptied it meanwhile. */
+async function fillIn(field: Locator, value: string) {
+  for (let tries = 3; tries--; ) {
+    await field.fill(value);
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await field.inputValue().catch(() => value)) === value) return;
+  }
+}
+
 async function submit(field: Locator, page: Page, selector: string | undefined) {
   const button = selector ? page.locator(selector).first() : field.locator("xpath=ancestor::form[1]").locator(SUBMIT).filter({ visible: true }).first();
   if (!(await button.count())) return void (await field.press("Enter"));
@@ -69,7 +90,7 @@ async function remember(page: Page) {
 }
 
 /** Fills in a login form. Throws with the reason when it did not work. */
-export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused, slowed }: SignInContext): Promise<void> {
+export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused, slowed, loading }: SignInContext): Promise<void> {
   const config: StateConfig = state.config;
   const { username, password } = secret;
   if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
@@ -88,7 +109,8 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
   const parsed = () => page.evaluate(() => ((performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.domContentLoadedEventEnd ?? 1) > 0);
   const nameField = (await until(page, 10_000, async () => (await parsed()) && (await findName()), slowed)) || (await findName());
   if (!nameField) throw new Error(`no user name field on ${loginUrl}; set fields.username`);
-  await nameField.fill(username);
+  if (loading) await calm(page, loading, slowed);
+  await fillIn(nameField, username);
   let second = await passwordField();
   if (!second) {
     // Some applications ask for the name first and for the password on the next page.
@@ -96,7 +118,9 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
     second = await until(page, 10_000, passwordField, slowed);
     if (!second) throw new Error("no password field appeared; set fields.password");
   }
-  await second.fill(password);
+  await fillIn(second, password);
+  // Scripts that arrived while the password was typed may have emptied the name.
+  if ((await nameField.inputValue().catch(() => username)) !== username) await fillIn(nameField, username).catch(() => {});
   await remember(page);
   // The request to come carries the password. A user name such as "admin" is too common to mark the ones after it.
   state.signInValues = [password];
@@ -121,7 +145,8 @@ export async function signInWithForm({ state, browser, loginUrl, secret, typed, 
     if (await form.inputValue()) emptySince = 0;
     else if (Date.now() - (emptySince ||= Date.now()) > 2000) return "again";
     return undefined;
-  });
+    // The page that follows a sign-in has files of its own, and the form stays until they have arrived.
+  }, slowed);
   if (after === "refused") throw new Error("a rule or a limit refused the request of the login form");
   if (!after || after === "again") throw new Error("the login form is still there; the user name or password may be wrong, or a rule refused the request");
   if (after === "in") {
