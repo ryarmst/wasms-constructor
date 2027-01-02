@@ -70,6 +70,7 @@ function matches(rule: RuleConfig, subject: Subject): boolean {
   if (match.writes !== undefined && match.writes !== has(classified.kinds, "write", "destructive")) return false;
   if (match.kind && !classified.kinds.has(match.kind)) return false;
   if (match.signOut !== undefined && match.signOut !== !!classified.signsOut) return false;
+  if (match.identityChange !== undefined && match.identityChange !== !!classified.identity) return false;
   if (match.method && match.method.toUpperCase() !== subject.method.toUpperCase()) return false;
   if (match.host && match.host.toLowerCase() !== url.hostname) return false;
   if (match.port && match.port !== portOf(url)) return false;

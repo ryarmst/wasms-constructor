@@ -23,6 +23,8 @@ const Match = z.strictObject({
   bodyField: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
   /** Requests that look like a sign-out: /logout, DELETE /session, a `logout` mutation, a revoked token. */
   signOut: z.boolean().optional(),
+  /** Writes that look like a change of an account, a credential or a privilege, by their fields, path or operation. The names are in identity.ts. */
+  identityChange: z.boolean().optional(),
 });
 
 export const Rule = z.strictObject({ name: z.string().min(1), match: Match, then: z.enum(["allow", "ask", "refuse"]) });

@@ -7,6 +7,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyze } from "../src/analysis.js";
+import { clientBlock } from "../src/server.js";
 import { classify } from "../src/classify.js";
 import type { Constructor } from "../src/constructor.js";
 import { listen } from "../src/http.js";
@@ -102,7 +103,12 @@ describe("the tools", () => {
     expect(lead("/internal/")).toMatchObject({ kind: "page" });
     expect(lead("/rest/cart/recommended")).toMatchObject({ kind: "path" });
     expect(c.leads.all.find((l) => l.kind === "fields")).toMatchObject({ url: `${app.origin}/rest/visits`, body: ["page"] });
-    expect(JSON.parse(readFileSync(join(c.folder, "client.json"), "utf8")).client.bundles.map((b: { url: string }) => b.url)).toContain(`${app.origin}/admin.js`);
+    const { client } = JSON.parse(readFileSync(join(c.folder, "client.json"), "utf8"));
+    expect(client.bundles.map((b: { url: string }) => b.url)).toContain(`${app.origin}/admin.js`);
+    // The agent cannot read the run folder, so the answer holds the block itself, without the lists that are empty.
+    const block = JSON.parse(/client block of the page's Interface[^\n]*\n<from-application-\w+>\n(.*)\n<\/from-application/.exec(text)![1]!);
+    expect(block).toEqual(Object.fromEntries(Object.entries(client as Record<string, unknown[]>).filter(([, v]) => v.length)));
+    expect(text).not.toContain(c.folder);
   });
 
   it("opens the pages that only a script opens, and leaves what may end the session", async () => {
@@ -135,6 +141,12 @@ describe("the tools", () => {
     expect(text).toMatch(/1 open leads[\s\S]*PUT .*\/role[\s\S]*body: role[\s\S]*it would be refused: no identity changes/);
   });
 
+  it("says how many leads there are when an offset is behind the last one", async () => {
+    expect(await call("leads", { kind: "request", text: "role", offset: 1 })).toBe("1 open leads, and no more from offset 1 on. The last one is at offset 0.");
+    expect(await call("leads", { kind: "request", text: "role", offset: 150 })).toBe("1 open leads, and no more from offset 150 on. The last one is at offset 0.");
+    expect(await call("leads", { text: "no address has this in it" })).toBe("0 open leads");
+  });
+
   it("settles leads from traffic, and tries a made-up path for a 403", async () => {
     const checkout = lead("/rest/checkout");
     await call("send_request", { state: "Anonymous", method: "POST", url: "/rest/checkout", body: "{}", lead: checkout.id });
@@ -164,10 +176,30 @@ describe("the tools", () => {
     expect(new Leads(c.folder).all).toHaveLength(c.leads.all.length);
   });
 
+  it("does not send a request whose path still has the gap of a lead, and names the gap", async () => {
+    const role = c.leads.all.find((l) => l.url.endsWith("/role"))!;
+    const before = app.hits.length;
+    expect(role.url).toContain("/{}/");
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: role.url, lead: role.id })).toMatch(/^Refused:[\s\S]*the path still has the gap \{\}\. Put a real value in its place/);
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: "/rest/guess/{id}/items/{}" })).toMatch(/^Refused:[\s\S]*the gap \{id\}/);
+    expect(app.hits).toHaveLength(before);
+    // Braces in a query are a value, and those that are written out belong to the path.
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: "/rest/products?filter={}" })).toMatch(/^Status: /);
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: "/rest/guess/%7Bid%7D" })).toMatch(/^Status: /);
+  });
+
   it("offers the guide", async () => {
     const { messages } = await agent.getPrompt({ name: "guide" });
     expect(JSON.stringify(messages)).toContain("Settling a lead");
     expect(await call("guide", {})).toContain("Settling a lead");
+  });
+
+  it("bounds the client block of a large application, and says what is left out", () => {
+    const client = { routes: Array.from({ length: 5000 }, (_, i) => ({ path: `/r/${i}` })), storage: [], messageListeners: [], sinks: [{ type: "innerHTML", description: "x".repeat(50_000) }], bundles: [{ url: "http://a/m.js" }] };
+    const { block, left } = clientBlock(client);
+    expect(JSON.stringify(block).length).toBeLessThan(16_000);
+    expect(block).toMatchObject({ routes: expect.any(Array), bundles: client.bundles });
+    expect(left).toEqual(["1 sinks", `${5000 - block.routes!.length} routes`]);
   });
 
   it("analyzes a recording without the application", async () => {

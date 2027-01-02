@@ -74,6 +74,8 @@ it("explores a page and records who asked for what, from where", async () => {
   expect(lines.filter((l) => l.type === "request" && l.call === click.call).map((l) => l.url)).toEqual([`${app.origin}/api/orders`]);
 
   const saved = await call("save_capture", { state: "Anonymous" });
+  // Counts and the files, and no line for each request.
+  expect(saved).toMatch(/^Anonymous: \d+ exchanges with \d+ addresses \((\d+ with \d{3}(, )?)+\)\n  HAR: \S+\/001-anonymous\.har\n  Context: \S+\/001-anonymous\.context\.jsonl$/);
   const har = JSON.parse(readFileSync(/HAR: (.*)/.exec(saved)![1]!, "utf8"));
   const context = readFileSync(/Context: (.*)/.exec(saved)![1]!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(context).toHaveLength(har.log.entries.length);
@@ -193,6 +195,17 @@ it("does not wait when a step causes nothing, also on a page that ticks", async 
   expect(Date.now() - began).toBeLessThan(1500);
 });
 
+it("holds a sign-in that is asked about outside the sign_in tool", async () => {
+  const before = app.hits.length;
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+  expect(await call("check_rules", { method: "POST", url: "/login", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
+  expect(await call("check_rules", { method: "POST", url: "/login", headers: form, body: "username=alice&password=x&newPassword=y" })).toBe("Refused: no identity changes (needs a person's approval)\nKind: write\nLooks like a change of identity: the field password, the field newPassword");
+  expect(await call("check_rules", { method: "POST", url: "/api/session", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
+  expect(await call("check_rules", { method: "PUT", url: "/login", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
+  expect(await call("check_rules", { method: "POST", url: "/login%2Fprofile", headers: form, body: "username=alice&password=x" })).toMatch(/^Refused: no identity changes/);
+  expect(app.hits).toHaveLength(before);
+});
+
 it("explains rules without sending, and shows refusals in status", async () => {
   const before = app.hits.length;
   expect(await call("check_rules", { method: "DELETE", url: "/api/orders/1" })).toBe("Refused: destructive (needs a person's approval)\nKind: destructive");
@@ -249,4 +262,14 @@ it("leaves the colours of a terminal out of an error", async () => {
   const result = (await agent.callTool({ name: "browser_type", arguments: { state: "Anonymous", ref: "e1", text: "x" } })) as { content: Array<{ text: string }>; isError?: boolean };
   expect(result.isError).toBe(true);
   expect(result.content[0]!.text).not.toContain("\u001b");
+});
+
+it("answers a save of several States with one short entry for each", async () => {
+  await call("send_request", { state: "Service", method: "GET", url: "/api/products?page=1" });
+  const saved = await call("save_capture");
+  const [first, ...files] = saved.split(/\n(?=\S)/);
+  expect(files.length).toBeGreaterThan(1);
+  expect(first).toBe(`Saved ${files.reduce((sum, f) => sum + Number(/: (\d+) exchanges/.exec(f)![1]), 0)} exchanges in ${files.length} files.`);
+  for (const file of files) expect(file).toMatch(/^[A-Z]\w+: \d+ exchanges with \d+ addresses \((\d+ with \d{3}(, )?)+\)\n  HAR: \S+\.har\n  Context: \S+\.context\.jsonl$/);
+  expect(saved).not.toContain("/api/");
 });

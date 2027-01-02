@@ -53,6 +53,17 @@ reads:
 
 A request with several operations is a read only if all of them match. One that names a deletion or a sign-out, asks for another method or cannot be read stays what it is.
 
+### Changes of identity
+
+The example holds every write that would change an account, a way to sign in, or what somebody may do, with one rule:
+
+```yaml
+rules:
+  - { name: no identity changes, match: { identityChange: true }, then: ask }
+```
+
+It goes by the fields of the body as well as by the path: `password`, `email`, `role`, `admin`, `permissions`, `groups`, flags such as `canManage`, the secret of a second factor, a new API token, and any write to `/admin/users` or `/users/{id}`. A field counts by its whole name, so `rolePlay` does not. A change of a password or an e-mail address always counts, also of one's own. A State's sign-in does not. The [design](docs/design.md#changes-of-identity) has the whole list, which is in `src/identity.ts`.
+
 ### Turn protections off
 
 Three protections can be switched, each for itself or all together. All are on at first. On an isolated test system where nothing can be lost, turn them off, and the run needs nobody.
@@ -330,7 +341,7 @@ The agent gets three tools for this. [The agent guide](docs/agent-guide.md) is t
 | Tool | Does |
 | --- | --- |
 | `crawl` | Opens links as a State, but not those that a script turns into a write, also routes behind `#` such as `/#/orders`. Clicks nothing and sends no form. Opens pages of a new kind first, and at most 8 of one path, so a list that can be sorted does not use up the run. The same page of another project or branch waits behind pages that are new, and links that lead out of the scope come last. |
-| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. If it takes longer than 40 seconds, the next call returns the result. |
+| `analyze` | Reads the collected scripts and answers without a model, and fetches scripts that were named but not loaded. Scripts that stand in a page, in an attribute such as `onclick` or in JSON are read too. If it takes longer than 40 seconds, the next call returns the result. The answer holds the `client` block for WASMS. |
 | `leads` | Lists, adds and settles what may exist and is not confirmed yet |
 
 Some applications have one address for everything and a parameter that chooses, such as `/index.php?action=order.edit`. Each fixed value of such a parameter is a lead of its own. The names that count are in `src/dispatch.ts`, for example `action`, `page`, `do` and `cmd`. Rules with `operation` see the values of `action`, `act`, `do`, `op`, `operation`, `cmd`, `command`, `task` and `method`.
@@ -353,7 +364,7 @@ Everything goes to `runs/<name>/` beside the engagement file, readable only by y
 | `001-alice.context.jsonl` | One line for each entry of the HAR file: State, who sent it, the tool that caused it, the hash of the scope, and the script position |
 | `scripts/` | Every script the browser loaded, named by the hash of its content, with an index |
 | `leads.jsonl` | Leads, one line per change. The last line of an id counts. |
-| `client.json` | From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, how writes are protected against forged requests, keys (shortened), other hosts, and places that were not worked out |
+| `client.json` | For you; the agent gets it in the answer of `analyze`. From the last analysis: routes, storage, message listeners, sinks and bundles for WASMS's `client` block, how writes are protected against forged requests, keys (shortened), other hosts, and places that were not worked out |
 | `log.jsonl` | Tool calls, requests, refusals, approvals, changes by the operator, sign-ins, uses of secrets (without the value), person requests and WebSocket messages |
 | `captures/` | The HAR files and their context again, and nothing else. It exists from the start of a run, so `wasms mcp` can be started before anything is recorded. It is the folder for `wasms mcp --captures`, which must not read the rest of the run folder. |
 | `agent/` | Sockets and the agent's token, for the container |

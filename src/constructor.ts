@@ -118,6 +118,8 @@ const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is
 const ANSWER_WITHIN = 40_000;
 /** The tools that open a page, which may still be empty when its document has arrived. */
 const OPENS_PAGE = /^browser_(navigate|back)$/;
+/** What a lead has in its path where a value belongs: `{}`, `{id}`, `{user_id}`. */
+const GAP = /\{[\w.-]*\}/;
 /** How often a page is opened again. One whose scripts have other addresses each time would bring new files for ever. */
 const REOPENED = 10;
 const PER_PATTERN = 3;
@@ -542,6 +544,9 @@ export class Constructor {
     const { session, proxy } = runtime;
     const url = new URL(request.url, this.origin);
     if (!this.policy.isTarget(url)) return { refused: `${url.origin} is not a target. Direct requests go to targets only.` };
+    // A lead writes what it does not know as {} or {id}. Sent like that, it asks for something that cannot exist and proves nothing.
+    const gap = GAP.exec(request.url.replace(/^https?:\/\/[^/]*/i, "").split(/[?#]/)[0]!)?.[0];
+    if (gap) return { refused: `the path still has the gap ${gap}. Put a real value in its place, such as an id from an answer of the application, and send it again. Write braces that belong to the path as %7B and %7D.` };
     const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([name]) => !NOT_YOURS.test(name)));
     const named = Object.keys(headers).some((h) => h.toLowerCase() === "authorization");
     const lead = request.lead ? this.leads.get(request.lead) : undefined;
@@ -859,7 +864,7 @@ export class Constructor {
     const url = new URL(target, this.origin);
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const classified = classify({ method, url, headers: lower, body: Buffer.from(body) }, this.config.reads);
-    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: namesOf(classified), signsOut: !!classified.signsOut };
+    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: namesOf(classified), signsOut: !!classified.signsOut, identity: classified.identity };
   }
 
   // ---- Signing in ----
@@ -976,6 +981,7 @@ export class Constructor {
       secret,
       typed,
       slowed: () => runtime.proxy.heldBack.code + runtime.proxy.heldBack.requests > 0,
+      loading: () => this.recorder.unsaved(session.name).open + runtime.proxy.heldBack.code + runtime.proxy.heldBack.requests > 0,
       refused: (url) => this.policy.refusals.some((r) => r.state === session.name && r.at >= session.signInSince && r.url === url),
       code: async (page, attempt) => {
         const given = await ask("code", new URL(page.url()).host, attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", duration(config.code!.validFor));

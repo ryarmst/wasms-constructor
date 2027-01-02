@@ -7,6 +7,7 @@ import * as z from "zod";
 import type { Analysis } from "./analysis.js";
 import type { Approval } from "./approvals.js";
 import type { Constructor } from "./constructor.js";
+import { describeIdentity } from "./identity.js";
 import type { Lead } from "./leads.js";
 import { currentCall } from "./state.js";
 
@@ -35,20 +36,39 @@ function describeLead(l: Lead): string {
   return `${l.id} ${l.status} ${l.kind} ${l.method ?? "?"} ${l.baseUnknown ? "(beginning unknown) " : ""}${l.url}${more ? `\n    ${more}` : ""}\n    from ${l.from[0]?.how} ${l.from[0]?.where ?? ""}${l.states.length ? `, received by ${l.states.join(", ")}` : ""}`;
 }
 
-function describeAnalysis(a: Analysis, folder: string): string {
-  const list = (title: string, items: string[], most: number) => (items.length ? ["", `${title} (${items.length}):`, ...items.slice(0, most).map((i) => `  ${i}`), ...(items.length > most ? [`  and ${items.length - most} more in client.json`] : [])] : []);
+/** The `client` block as WASMS has it, as much as an answer can hold. The small lists come first. */
+export function clientBlock(client: Analysis["client"]): { block: Partial<Analysis["client"]>; left: string[] } {
+  let room = 15_000;
+  const block: Record<string, unknown[]> = {};
+  const left: string[] = [];
+  for (const [key, title] of [["bundles", "bundles"], ["messageListeners", "message listeners"], ["storage", "storage keys"], ["sinks", "sinks"], ["routes", "routes"]] as const) {
+    const fits = (client[key] as unknown[]).filter((item) => {
+      const size = JSON.stringify(item).length + 1;
+      if (size > room) return false;
+      room -= size;
+      return true;
+    });
+    if (fits.length) block[key] = fits;
+    if (fits.length < client[key].length) left.push(`${client[key].length - fits.length} ${title}`);
+  }
+  return { block, left };
+}
+
+function describeAnalysis(a: Analysis): string {
+  const list = (title: string, items: string[], most: number) => (items.length ? ["", `${title} (${items.length}):`, ...items.slice(0, most).map((i) => `  ${i}`), ...(items.length > most ? [`  and ${items.length - most} more`] : [])] : []);
+  const { block, left } = clientBlock(a.client);
   return [
     `${a.added} new leads, ${a.known} known. Use the leads tool to see them.`,
-    `For the client block of the page's Interface: ${a.client.routes.length} routes, ${a.client.storage.length} storage keys, ${a.client.messageListeners.length} message listeners, ${a.client.sinks.length} sinks, ${a.client.bundles.length} bundles.`,
-    `Everything is in ${folder}/client.json`,
+    `The client block of the page's Interface, ready for the model: ${a.client.routes.length} routes, ${a.client.storage.length} storage keys, ${a.client.messageListeners.length} message listeners, ${a.client.sinks.length} sinks, ${a.client.bundles.length} bundles.${left.length ? ` Left out here: ${left.join(", ")}. A person has all of them in client.json of the run folder.` : ""}`,
+    fromApplication(JSON.stringify(block)),
     fromApplication(
       [
         ...list("Not worked out", a.unresolved.map((u) => `${u.where}: ${u.what}\n    ${u.excerpt.replace(/\s+/g, " ").slice(0, 400)}`), 12),
         ...list("Keys, to report and not to use", a.secrets.map((s) => `${s.type} ${s.shown} at ${s.where}`), 10),
-        ...list("Against forged requests, for companionTokens of the Auth Scheme", a.csrf.tokens.map((t) => `${t.name}, sent as ${t.sendAs.map((s) => `${s.location} ${s.name}`).join(" or ")}, first seen on ${t.seenOn}`), 5),
+        ...list("Against forged requests, for companionTokens of the Auth Scheme", a.csrf.tokens.map((t) => `${t.name}, sent as ${t.sendAs.map((s) => `${s.location} ${s.name}`).join(" or ")}, issued in ${JSON.stringify(t.issuedIn)}, first seen on ${t.seenOn}`), 5),
+        ...list("SameSite of the cookies", Object.entries(a.csrf.sameSite).map(([name, value]) => `${name}: ${value}`), 20),
         ...list("Writes that were sent without a token", a.csrf.without.map((w) => `${w.request} ${w.status}`), 10),
         ...list("Other hosts", a.hosts, 30),
-        ...list("Message listeners", a.client.messageListeners.map((l) => `${l.location}: origin check ${l.originCheck}`), 10),
         ...list("Scripts named and not loaded", a.notLoaded, 10),
         ...list("Left out", a.skipped.map((s) => `${s.script}: ${s.why}`), 10),
       ].join("\n"),
@@ -229,7 +249,7 @@ export function createServer(c: Constructor): McpServer {
 
   tool("analyze", "Reads the scripts and answers recorded so far, without a model, and adds leads: requests, fields, pages and operations that the traffic does not show. Fetches scripts that were named and not loaded, and source maps, as the given State.", z.object({ state }), async (args) => {
     const result = await c.analyze(args.state);
-    return result ? describeAnalysis(result, c.folder) : "The analysis is still running. Use wait until it has ended, then call analyze again to read what it found.";
+    return result ? describeAnalysis(result) : "The analysis is still running. Use wait until it has ended, then call analyze again to read what it found.";
   });
 
   tool(
@@ -266,14 +286,19 @@ export function createServer(c: Constructor): McpServer {
         const r = c.checkRules(l.method, l.url.replace(/[{}]/g, ""), { "content-type": "application/json" }, l.body.length ? JSON.stringify(Object.fromEntries(l.body.map((b) => [b, 1]))) : "");
         return `${describeLead(l)}${r.action === "allow" ? "" : `\n    it would be refused: ${r.rule}`}`;
       };
-      return `${all.length} ${a.status ?? "open"} leads${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
+      const count = `${all.length} ${a.status ?? "open"} leads`;
+      // An offset behind the last one shows nothing, and "151 to 150" says nothing.
+      if (!shown.length) return all.length ? `${count}, and no more from offset ${a.offset} on. The last one is at offset ${all.length - 1}.` : count;
+      return `${count}${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
     },
   );
 
   tool("save_capture", "Writes the traffic recorded since the last save to HAR files, one for each State, for import with the wasms tools.", z.object({ state: state.optional() }), async (args) => {
     const saved = c.recorder.save(args.state ? c.sessions.find((s) => s.name.toLowerCase() === args.state!.toLowerCase())?.name ?? args.state : undefined);
     if (!saved.length) return "Nothing to save.";
-    return saved.map((s) => `${s.state}: ${s.entries} exchanges\n  HAR: ${s.har}\n  Context: ${s.context}\n${fromApplication(s.summary.join("\n"), 6000)}`).join("\n\n");
+    // Not each request: a crawl leaves thousands, and the files have them all.
+    const files = saved.map((s) => `${s.state}: ${s.entries} exchanges with ${s.addresses} addresses (${s.statuses.map(([status, count]) => `${count} with ${status}`).join(", ")})\n  HAR: ${s.har}\n  Context: ${s.context}`);
+    return [...(saved.length > 1 ? [`Saved ${saved.reduce((sum, s) => sum + s.entries, 0)} exchanges in ${saved.length} files.`] : []), ...files].join("\n");
   });
 
   tool(
@@ -282,7 +307,7 @@ export function createServer(c: Constructor): McpServer {
     z.object({ method: z.string(), url: z.string(), headers: z.record(z.string(), z.string()).default({}), body: z.string().default("") }),
     async (args) => {
       const r = c.checkRules(args.method, args.url, args.headers, args.body);
-      return `${r.action === "allow" ? "Allowed" : "Refused"}: ${r.rule}${r.action === "ask" ? " (needs a person's approval)" : ""}\nKind: ${r.kinds.join(", ") || "none"}${r.operations.length ? `\nOperations: ${r.operations.join(", ")}` : ""}${!args.body && r.action === "allow" && r.kinds.includes("write") ? "\nNo body was given. Rules about its fields may decide otherwise." : ""}`;
+      return `${r.action === "allow" ? "Allowed" : "Refused"}: ${r.rule}${r.action === "ask" ? " (needs a person's approval)" : ""}\nKind: ${r.kinds.join(", ") || "none"}${r.operations.length ? `\nOperations: ${r.operations.join(", ")}` : ""}${r.identity && r.action !== "allow" ? `\nLooks like a change of identity: ${describeIdentity(r.identity)}` : ""}${!args.body && r.action === "allow" && r.kinds.includes("write") ? "\nNo body was given. Rules about its fields may decide otherwise." : ""}`;
     },
     readOnly,
   );
