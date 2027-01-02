@@ -16,7 +16,7 @@ const SECRETS = { alice: { username: "alice", password: "alice pässword&1" }, c
 
 /** Pages that do something a moment after a step, as applications that run in the browser do. */
 const LATE = {
-  "/late-click": `<button onclick="setTimeout(() => fetch('/api/products?page=2'), 400)">Later</button><input aria-label="Search" oninput="clearTimeout(window.t); window.t = setTimeout(() => fetch('/api/products?page=3'), 400)">`,
+  "/late-click": `<button onclick="setTimeout(() => fetch('/api/products?page=2'), 400)">Later</button><button onclick="Promise.resolve().then(() => setTimeout(() => fetch('/api/products?page=4'), 400))">Watcher</button><h1 id="timers"></h1><script>const own = setTimeout; setInterval(() => (document.getElementById('timers').textContent = setTimeout === own ? 'timers as they were' : 'timers watched'), 50)</script><input aria-label="Search" oninput="clearTimeout(window.t); window.t = setTimeout(() => fetch('/api/products?page=3'), 400)">`,
   "/late-page": `<script>setTimeout(() => { document.body.innerHTML = '<h1>Drawn late</h1>' }, 500)</script>`,
   "/ticking": `<button onclick="this.textContent = 'Pressed'">Press</button><script>(function tick() { setTimeout(tick, 100) })()</script>`,
   "/empty": "",
@@ -165,6 +165,16 @@ it("waits for what a click or a typed text asks for a moment later", async () =>
   expect(clicked).toContain("GET /api/products?page=2 200");
   const typed = await call("browser_type", { state: "Anonymous", ref: ref(opened, /textbox "Search"/), text: "tea" });
   expect(typed).toContain("GET /api/products?page=3 200");
+  // A framework sets its timer in a microtask, after the handler has returned.
+  expect(await call("browser_click", { state: "Anonymous", ref: ref(opened, /button "Watcher"/) })).toContain("GET /api/products?page=4 200");
+});
+
+it("gives a page its timers back when a step fails", async () => {
+  await call("browser_navigate", { state: "Anonymous", url: "/late-click" });
+  // No such button: the click fails after the timers were taken.
+  await call("browser_click", { state: "Anonymous", ref: "e999" }).catch(() => {});
+  await new Promise((done) => setTimeout(done, 150));
+  expect(await call("browser_snapshot", { state: "Anonymous" })).toContain('heading "timers as they were"');
 });
 
 it("waits for a page that draws itself after it has loaded, and says when one stays empty", async () => {

@@ -65,18 +65,25 @@ export const watchTimers = (page: Page) =>
       const { setTimeout: set, clearTimeout: clear } = window;
       const due = new Map<number, number>();
       let on = true;
+      // A framework may set its timer a moment after the handler has returned, such as a watcher of Vue that runs in a microtask.
+      let last = -Infinity;
+      const EVENTS = ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "keydown", "keyup", "input", "change", "submit", "touchstart", "touchend"];
+      const mark = () => void (last = performance.now());
+      for (const type of EVENTS) window.addEventListener(type, mark, true);
       const watched = ((...args: Parameters<typeof set>) => {
         const id = set.apply(window, args) as unknown as number;
         const ms = Number(args[1] ?? 0);
-        if (on && ms > 0 && ms <= 1000 && /^(click|dblclick|mouse|pointer|key|input|change|submit|touch)/.test(window.event?.type ?? "")) due.set(id, performance.now() + ms);
+        if (on && ms > 0 && ms <= 1000 && (/^(click|dblclick|mouse|pointer|key|input|change|submit|touch)/.test(window.event?.type ?? "") || performance.now() - last < 50)) due.set(id, performance.now() + ms);
         return id;
       }) as typeof set;
       const cleared = ((id?: number) => {
-        if (id !== undefined) due.delete(id);
+        // A page may clear a timer by its number as text.
+        if (id !== undefined) due.delete(Number(id));
         clear.call(window, id);
       }) as typeof clear;
       const stop = () => {
         on = false;
+        for (const type of EVENTS) window.removeEventListener(type, mark, true);
         // Not when the page has put something of its own around them meanwhile.
         if (window.setTimeout === watched) window.setTimeout = set;
         if (window.clearTimeout === cleared) window.clearTimeout = clear;

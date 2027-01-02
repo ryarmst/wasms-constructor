@@ -430,10 +430,15 @@ export class Constructor {
       const acts = ACTS.test(tool);
       const opens = OPENS_PAGE.test(tool);
       if (acts) await watchTimers(page);
-      const note = await step(page);
-      // A click may ask the application a moment later, and an application may draw its page after it has loaded.
-      await this.settle(session.name, undefined, acts ? () => timersPending(page) : opens ? () => isBlank(page) : undefined);
-      if (acts) await unwatchTimers(page);
+      let note: Awaited<ReturnType<typeof step>>;
+      try {
+        note = await step(page);
+        // A click may ask the application a moment later, and an application may draw its page after it has loaded.
+        await this.settle(session.name, undefined, acts ? () => timersPending(page) : opens ? () => isBlank(page) : undefined);
+      } finally {
+        // Also when the step failed, so that the page gets its timers back.
+        if (acts) await unwatchTimers(page);
+      }
       const blank = opens && (await isBlank(page)) ? ["The page shows nothing yet. Use browser_wait, then browser_snapshot."] : [];
       this.sawPage(page.url(), session.name);
       const requests = this.recorder.recent.filter((r) => r.state === session.name && r.at >= since).map((r) => r.line);
