@@ -35,20 +35,39 @@ function describeLead(l: Lead): string {
   return `${l.id} ${l.status} ${l.kind} ${l.method ?? "?"} ${l.baseUnknown ? "(beginning unknown) " : ""}${l.url}${more ? `\n    ${more}` : ""}\n    from ${l.from[0]?.how} ${l.from[0]?.where ?? ""}${l.states.length ? `, received by ${l.states.join(", ")}` : ""}`;
 }
 
-function describeAnalysis(a: Analysis, folder: string): string {
-  const list = (title: string, items: string[], most: number) => (items.length ? ["", `${title} (${items.length}):`, ...items.slice(0, most).map((i) => `  ${i}`), ...(items.length > most ? [`  and ${items.length - most} more in client.json`] : [])] : []);
+/** The `client` block as WASMS has it, as much as an answer can hold. The small lists come first. */
+export function clientBlock(client: Analysis["client"]): { block: Partial<Analysis["client"]>; left: string[] } {
+  let room = 15_000;
+  const block: Record<string, unknown[]> = {};
+  const left: string[] = [];
+  for (const [key, title] of [["bundles", "bundles"], ["messageListeners", "message listeners"], ["storage", "storage keys"], ["sinks", "sinks"], ["routes", "routes"]] as const) {
+    const fits = (client[key] as unknown[]).filter((item) => {
+      const size = JSON.stringify(item).length + 1;
+      if (size > room) return false;
+      room -= size;
+      return true;
+    });
+    if (fits.length) block[key] = fits;
+    if (fits.length < client[key].length) left.push(`${client[key].length - fits.length} ${title}`);
+  }
+  return { block, left };
+}
+
+function describeAnalysis(a: Analysis): string {
+  const list = (title: string, items: string[], most: number) => (items.length ? ["", `${title} (${items.length}):`, ...items.slice(0, most).map((i) => `  ${i}`), ...(items.length > most ? [`  and ${items.length - most} more`] : [])] : []);
+  const { block, left } = clientBlock(a.client);
   return [
     `${a.added} new leads, ${a.known} known. Use the leads tool to see them.`,
-    `For the client block of the page's Interface: ${a.client.routes.length} routes, ${a.client.storage.length} storage keys, ${a.client.messageListeners.length} message listeners, ${a.client.sinks.length} sinks, ${a.client.bundles.length} bundles.`,
-    `Everything is in ${folder}/client.json`,
+    `The client block of the page's Interface, ready for the model: ${a.client.routes.length} routes, ${a.client.storage.length} storage keys, ${a.client.messageListeners.length} message listeners, ${a.client.sinks.length} sinks, ${a.client.bundles.length} bundles.${left.length ? ` Left out here: ${left.join(", ")}. A person has all of them in client.json of the run folder.` : ""}`,
+    fromApplication(JSON.stringify(block)),
     fromApplication(
       [
         ...list("Not worked out", a.unresolved.map((u) => `${u.where}: ${u.what}\n    ${u.excerpt.replace(/\s+/g, " ").slice(0, 400)}`), 12),
         ...list("Keys, to report and not to use", a.secrets.map((s) => `${s.type} ${s.shown} at ${s.where}`), 10),
-        ...list("Against forged requests, for companionTokens of the Auth Scheme", a.csrf.tokens.map((t) => `${t.name}, sent as ${t.sendAs.map((s) => `${s.location} ${s.name}`).join(" or ")}, first seen on ${t.seenOn}`), 5),
+        ...list("Against forged requests, for companionTokens of the Auth Scheme", a.csrf.tokens.map((t) => `${t.name}, sent as ${t.sendAs.map((s) => `${s.location} ${s.name}`).join(" or ")}, issued in ${JSON.stringify(t.issuedIn)}, first seen on ${t.seenOn}`), 5),
+        ...list("SameSite of the cookies", Object.entries(a.csrf.sameSite).map(([name, value]) => `${name}: ${value}`), 20),
         ...list("Writes that were sent without a token", a.csrf.without.map((w) => `${w.request} ${w.status}`), 10),
         ...list("Other hosts", a.hosts, 30),
-        ...list("Message listeners", a.client.messageListeners.map((l) => `${l.location}: origin check ${l.originCheck}`), 10),
         ...list("Scripts named and not loaded", a.notLoaded, 10),
         ...list("Left out", a.skipped.map((s) => `${s.script}: ${s.why}`), 10),
       ].join("\n"),
@@ -229,7 +248,7 @@ export function createServer(c: Constructor): McpServer {
 
   tool("analyze", "Reads the scripts and answers recorded so far, without a model, and adds leads: requests, fields, pages and operations that the traffic does not show. Fetches scripts that were named and not loaded, and source maps, as the given State.", z.object({ state }), async (args) => {
     const result = await c.analyze(args.state);
-    return result ? describeAnalysis(result, c.folder) : "The analysis is still running. Use wait until it has ended, then call analyze again to read what it found.";
+    return result ? describeAnalysis(result) : "The analysis is still running. Use wait until it has ended, then call analyze again to read what it found.";
   });
 
   tool(
