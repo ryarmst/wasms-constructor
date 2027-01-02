@@ -53,6 +53,17 @@ reads:
 
 A request with several operations is a read only if all of them match. One that names a deletion or a sign-out, asks for another method or cannot be read stays what it is.
 
+### Changes of identity
+
+The example holds every write that would change an account, a way to sign in, or what somebody may do, with one rule:
+
+```yaml
+rules:
+  - { name: no identity changes, match: { identityChange: true }, then: ask }
+```
+
+It goes by the fields of the body as well as by the path: `password`, `email`, `role`, `admin`, `permissions`, `groups`, flags such as `canManage`, the secret of a second factor, a new API token, and any write to `/admin/users` or `/users/{id}`. A field counts by its whole name, so `rolePlay` does not. A change of a password or an e-mail address always counts, also of one's own. A State's sign-in does not. The [design](docs/design.md#changes-of-identity) has the whole list, which is in `src/identity.ts`.
+
 ### Turn protections off
 
 Three protections can be switched, each for itself or all together. All are on at first. On an isolated test system where nothing can be lost, turn them off, and the run needs nobody.

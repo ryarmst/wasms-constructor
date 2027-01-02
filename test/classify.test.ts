@@ -1,7 +1,11 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { classify, classifyMessage } from "../src/classify.js";
 import { parseConfig } from "../src/config.js";
+import { Policy } from "../src/policy.js";
+import { Recorder } from "../src/recorder.js";
 import { decide, pathForms } from "../src/rules.js";
 import { RULES } from "./app.js";
 
@@ -155,8 +159,76 @@ describe("the rules of the design", () => {
     ["a name that only contains a role", json({ query: "mutation { controlExport(id: 1) { id } }" }, { path: "/graphql" }), "allow: other writes"],
     ["closing something else", json({ query: "mutation { closeTicket(id: 1) { id } }" }, { path: "/graphql" }), "allow: other writes"],
     ["closing something that belongs to an account", { path: "/api/customers/7/tickets/5/close" }, "allow: other writes"],
-    ["an ordinary change of an account", json({ name: "x" }, { path: "/api/users/7", method: "PATCH" }), "allow: other writes"],
+    ["an ordinary change of one's own account", json({ name: "x", theme: "dark" }, { path: "/api/users/me", method: "PATCH" }), "allow: other writes"],
+    ["one's own profile", json({ displayName: "x" }, { path: "/api/profile", method: "PUT" }), "allow: other writes"],
+    ["something that a user has", json({ rating: 4 }, { path: "/api/users/7/ratings/3" }), "allow: other writes"],
+    ["a field that only contains a role", json({ name: "Stew", rolePlay: true, emailTemplate: "x", adminNotes: "y", groupId: "g_1" }, { path: "/api/recipes" }), "allow: other writes"],
+    ["fields that only begin like a flag", json({ cancel: true, canvas: "a", canonicalUrl: "/x" }, { path: "/api/recipes" }), "allow: other writes"],
+    ["a recipe that is named like a role", json({ name: "x" }, { path: "/api/recipes/chicken-casserole", method: "PUT" }), "allow: other writes"],
+    ["reading with an address in a field", json({ query: "query($email: String) { users(email: $email) { id } }", variables: { email: "a@example.test" } }, { path: "/graphql" }), "allow: reads"],
+    ["reading the users", { method: "GET", path: "/api/admin/users?email=a@example.test" }, "allow: reads"],
   ])("let through %s", (_, input, expected) => expect(rule(input)).toBe(expected));
+
+  const mealieUser = { username: "trialtemp", fullName: "Trial Temp", email: "trialtemp@example.test", admin: false, group: "Home", household: "Family", advanced: false, canInvite: false, canManage: false, canOrganize: false, password: "Trial-temp-pass-1234", authMethod: "Mealie" };
+  const mealieSelf = { id: "72867ee9-fc93-44d4-b614-9fdaebe425e1", username: "alice", fullName: "Alice B. Adams", email: "alice@example.test", authMethod: "Mealie", admin: false, group: "Home", household: "Family", showAnnouncements: true, advanced: true, canInvite: true, canManage: true, canManageHousehold: true, canOrganize: true };
+  it.each<[string, Input]>([
+    ["a new user of Mealie", json(mealieUser, { path: "/api/admin/users" })],
+    ["a new user of Mealie without a body to go by", { path: "/api/admin/users" }],
+    ["a changed user of Mealie", json(mealieSelf, { path: "/api/users/72867ee9-fc93-44d4-b614-9fdaebe425e1", method: "PUT" })],
+    ["a changed user by the fields alone", json(mealieSelf, { path: "/api/x", method: "PUT" })],
+    ["a changed user whose fields say nothing", json({ fullName: "x" }, { path: "/api/users/7", method: "PATCH" })],
+    ["a new password of Mealie", json({ currentPassword: "a", newPassword: "b" }, { path: "/api/users/password", method: "PUT" })],
+    ["an API token of Mealie", json({ name: "trial token" }, { path: "/api/users/api-tokens" })],
+    ["a token in capitals", json({ name: "x" }, { path: "/api/PERSONAL_ACCESS_TOKEN" })],
+    ["a second factor in mixed case", json({ on: true }, { path: "/api/account/Two-Factor/enable" })],
+    ["a role in capitals", json({ name: "x" }, { path: "/api/USERROLE" })],
+    ["permissions in mixed case", json({ name: "x" }, { path: "/api/pErmissions" })],
+    ["one's own address", json({ email: "new@example.test" }, { path: "/api/users/me", method: "PATCH" })],
+    ["one's own password", json({ password: "x" }, { path: "/api/profile", method: "PUT" })],
+    ["an address in a form", { type: "application/x-www-form-urlencoded", path: "/settings", body: "user%5Bemail%5D=new%40example.test" }],
+    ["an address in a multipart field", { type: "multipart/form-data; boundary=b", path: "/settings", body: '--b\r\nContent-Disposition: form-data; name="E-Mail"\r\n\r\nnew@example.test\r\n--b--\r\n' }],
+    ["a flag that grants something", json({ can_manage: true }, { path: "/api/x", method: "PATCH" })],
+    ["a flag far inside", json({ a: [{ b: { c: { d: { e: [{ canInvite: true }] } } } }] }, { path: "/api/x", method: "PATCH" })],
+    ["an administrator", json({ admin: true }, { path: "/api/x", method: "PATCH" })],
+    ["a superuser", json({ is_superuser: true }, { path: "/api/x", method: "PATCH" })],
+    ["the groups of somebody", json({ groups: ["staff"] }, { path: "/api/x", method: "PATCH" })],
+    ["the members of a group", json({ id: 7 }, { path: "/api/groups/3/members" })],
+    ["the secret of a second factor", json({ totpSecret: "JBSWY3DP" }, { path: "/api/x" })],
+    ["a second factor by its path", json({ code: "123456" }, { path: "/api/account/2fa/enable" })],
+    ["an API key by a mutation", json({ query: "mutation { createApiKey(name: 1) { id } }" }, { path: "/graphql" })],
+    ["a user by a mutation", json({ query: "mutation { updateUser(id: 1, name: 2) { id } }" }, { path: "/graphql" })],
+    ["a user by JSON-RPC", json({ jsonrpc: "2.0", method: "user.update", params: [{ userid: 1, name: "x" }], id: 1 })],
+    ["a user that is deleted", { path: "/api/admin/users/7", method: "DELETE" }],
+  ])("hold %s", (_, input) => expect(rule(input)).toBe(no));
+
+  it("says which names made a request a change of identity", () => {
+    expect(classify(facts(json(mealieUser, { path: "/api/admin/users" }))).identity).toEqual({ fields: ["email", "admin", "group", "canInvite", "canManage", "canOrganize", "password"], names: ["/api/admin/users"] });
+    expect(classify(facts(json({ rolePlay: 1 }, { path: "/api/recipes" }))).identity).toBeUndefined();
+    expect(classify(facts({ method: "GET", path: "/api/admin/users?role=admin" })).identity).toBeUndefined();
+  });
+
+  it("holds a sign-in that is sent outside the sign_in tool, also where the State signs in", () => {
+    const states = 'states: [{ name: A }, { name: B, signIn: form, secret: b, loginUrl: "/sign-in", loginRequests: "^/api/auth/token$" }]';
+    const policy = new Policy(parseConfig(`name: t\nscope: { targets: [{ origin: "http://127.0.0.1" }] }\n${states}\n${RULES}`), new Recorder(mkdtempSync(join(tmpdir(), "identity-"))));
+    const asked = (r: Input) => {
+      const f = facts(r);
+      return policy.decide(f.method, f.url, classify(f)).rule;
+    };
+    const token = { type: "multipart/form-data; boundary=b", body: '--b\r\nContent-Disposition: form-data; name="username"\r\n\r\nalice@example.test\r\n--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nx\r\n--b\r\nContent-Disposition: form-data; name="remember_me"\r\n\r\ntrue\r\n--b--\r\n' };
+    expect(asked({ ...token, path: "/api/auth/token" })).toBe(no.slice(5));
+    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/sign-in" }))).toBe(no.slice(5));
+    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/login" }))).toBe(no.slice(5));
+    expect(asked(json({ email: "alice@example.test", password: "x" }, { path: "/api/users/register" }))).toBe(no.slice(5));
+    expect(asked(json({ email: "alice@example.test" }, { path: "/sign-in" }))).toBe(no.slice(5));
+    expect(asked(json({ username: "alice", password: "x", admin: true }, { path: "/api/auth/token" }))).toBe(no.slice(5));
+    expect(asked({ ...token, path: "/api/auth/token", method: "PUT" })).toBe(no.slice(5));
+  });
+
+  it("does not take a request for one when the engagement calls it a read", () => {
+    const search = json({ email: "a@example.test" }, { path: "/api/search" });
+    expect(classify(facts(search)).identity).toBeDefined();
+    expect(classify(facts(search), [{ path: "^/api/search$" }]).identity).toBeUndefined();
+  });
 
   it.each<[string, Input]>([
     ["deleting the session", { method: "DELETE", path: "/api/session" }],
@@ -181,7 +253,8 @@ describe("the rules of the design", () => {
     ["getting a token", { type: "application/x-www-form-urlencoded", path: "/oauth/token", body: "grant_type=refresh_token" }, "allow: other writes"],
     ["a page about tokens", { method: "GET", path: "/docs/tokens/revocation" }, "allow: reads"],
     ["another deletion", { method: "DELETE", path: "/api/orders/5" }, "ask: destructive"],
-    ["a deletion in a folder named auth", { method: "DELETE", path: "/api/auth/users" }, "ask: destructive"],
+    ["a deletion in a folder named auth", { method: "DELETE", path: "/api/auth/users" }, "ask: no identity changes"],
+    ["another deletion there", { method: "DELETE", path: "/api/auth/devices" }, "ask: destructive"],
     ["a POST that names one there", { method: "POST", path: "/api/auth/keys/delete" }, "ask: destructive"],
     ["a word that ends alike", { method: "GET", path: "/blogout/catalog-out" }, "allow: reads"],
     ["a mutation that adds a session", json({ query: "mutation { addSession(title: 1) { ok } }" }, { path: "/graphql" }), "allow: other writes"],

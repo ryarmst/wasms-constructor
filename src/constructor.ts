@@ -849,7 +849,7 @@ export class Constructor {
     const url = new URL(target, this.origin);
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const classified = classify({ method, url, headers: lower, body: Buffer.from(body) }, this.config.reads);
-    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: namesOf(classified), signsOut: !!classified.signsOut };
+    return { ...this.policy.decide(method, url, classified), kinds: [...classified.kinds], operations: namesOf(classified), signsOut: !!classified.signsOut, identity: classified.identity };
   }
 
   // ---- Signing in ----

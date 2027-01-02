@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import type { ReadConfig } from "./config.js";
 import { chooses } from "./dispatch.js";
+import { identityNames, isIdentityField, type IdentityChange } from "./identity.js";
 import { pathForms } from "./rules.js";
 import { Kind, parse as parseGraphQL, visit, type SelectionSetNode } from "graphql";
 
@@ -37,6 +38,8 @@ export interface Classified {
   declared?: true;
   /** It looks like one that ends a session: by its address, its method, or the name of what it asks for. */
   signsOut?: true;
+  /** It writes, and looks like a change of an account, of how somebody signs in, or of what they may do. See identity.ts. */
+  identity?: IdentityChange;
 }
 
 /** Everything by which a request says what it asks for. */
@@ -91,6 +94,8 @@ const GRAPHQL_CONTROL = new Set(["connection_init", "connection_terminate", "pin
 
 class Reader {
   fields = new Set<string>();
+  /** The fields that name a credential or a privilege, as they were sent. */
+  identity = new Set<string>();
   operations: string[] = [];
   opaque: string | undefined;
   graphql: Array<"read" | "write"> = [];
@@ -138,8 +143,12 @@ class Reader {
 
   field(name: string) {
     // user[role], user.role and user/role name the same nested member in different frameworks.
-    for (const part of name.split(/[[\].:/$]+/)) if (part) this.fields.add(normaliseField(part));
-    this.fields.add(normaliseField(name));
+    for (const part of new Set([...name.split(/[[\].:/$]+/), name])) {
+      if (!part) continue;
+      const normalised = normaliseField(part);
+      this.fields.add(normalised);
+      if (isIdentityField(part, normalised)) this.identity.add(part.slice(0, 100));
+    }
   }
 
   cannotRead(why: string) {
@@ -345,12 +354,15 @@ function isDeclared(reads: readonly ReadConfig[], { kinds, signsOut }: Classifie
 
 function result(reader: Reader, kinds: Set<RequestKind>, method: string, path = ""): Classified {
   // Many applications delete with a POST, and only a name says so. A read is left alone: it often shows a page that asks first.
-  const names = [...reader.operations, ...reader.actions];
+  const called = [...reader.operations, ...reader.actions];
   const paths = pathForms(path).all;
-  if (kinds.has("write") && [...paths, ...names].some(namesDeletion)) kinds.add("destructive");
+  if (kinds.has("write") && [...paths, ...called].some(namesDeletion)) kinds.add("destructive");
   if (reader.opaque) kinds.add("opaque");
   if (kinds.size > 1) kinds.delete("read");
-  return { kinds, operations: [...new Set(reader.operations)], actions: [...new Set(reader.actions)], chosen: [...new Set(reader.chosen)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, names) ? { signsOut: true as const } : {}), ...(reader.opaque ? { opaque: reader.opaque } : {}) };
+  // A read may name a role or an address to look for. Only a write changes one.
+  const names = kinds.has("read") ? [] : identityNames(paths, called);
+  const identity = !kinds.has("read") && (reader.identity.size || names.length) ? { identity: { fields: [...reader.identity], names } } : {};
+  return { kinds, operations: [...new Set(reader.operations)], actions: [...new Set(reader.actions)], chosen: [...new Set(reader.chosen)], methods: [method, ...reader.methods.map((m) => m.trim().toUpperCase())], fields: reader.fields, ...(looksLikeSignOut(kinds, paths, called) ? { signsOut: true as const } : {}), ...identity, ...(reader.opaque ? { opaque: reader.opaque } : {}) };
 }
 
 /** `reads` are the requests that the engagement calls reads. */
@@ -385,7 +397,11 @@ export function classify(request: RequestFacts, reads: readonly ReadConfig[] = [
   const named = action.replace(/["'\s]/g, "").split(/[/#:]/).at(-1);
   if (named) reader.operations.push(named);
   const found = result(reader, kinds, method, request.url.pathname);
-  if (isDeclared(reads, found, reader, request.url.pathname)) return { ...found, kinds: new Set(["read"]), declared: true };
+  if (isDeclared(reads, found, reader, request.url.pathname)) {
+    // What the engagement calls a read changes nothing, whatever its fields are called.
+    const { identity: _, ...read } = found;
+    return { ...read, kinds: new Set(["read"]), declared: true };
+  }
   return { ...found, ...(one(request.headers.upgrade).toLowerCase() === "websocket" ? { handshake: true as const } : {}) };
 }
 
