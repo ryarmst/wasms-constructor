@@ -285,14 +285,19 @@ export function createServer(c: Constructor): McpServer {
         const r = c.checkRules(l.method, l.url.replace(/[{}]/g, ""), { "content-type": "application/json" }, l.body.length ? JSON.stringify(Object.fromEntries(l.body.map((b) => [b, 1]))) : "");
         return `${describeLead(l)}${r.action === "allow" ? "" : `\n    it would be refused: ${r.rule}`}`;
       };
-      return `${all.length} ${a.status ?? "open"} leads${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
+      const count = `${all.length} ${a.status ?? "open"} leads`;
+      // An offset behind the last one shows nothing, and "151 to 150" says nothing.
+      if (!shown.length) return all.length ? `${count}, and no more from offset ${a.offset} on. The last one is at offset ${all.length - 1}.` : count;
+      return `${count}${all.length > shown.length ? `, showing ${a.offset + 1} to ${a.offset + shown.length}` : ""}\n${fromApplication(shown.map(describe).join("\n"))}`;
     },
   );
 
   tool("save_capture", "Writes the traffic recorded since the last save to HAR files, one for each State, for import with the wasms tools.", z.object({ state: state.optional() }), async (args) => {
     const saved = c.recorder.save(args.state ? c.sessions.find((s) => s.name.toLowerCase() === args.state!.toLowerCase())?.name ?? args.state : undefined);
     if (!saved.length) return "Nothing to save.";
-    return saved.map((s) => `${s.state}: ${s.entries} exchanges\n  HAR: ${s.har}\n  Context: ${s.context}\n${fromApplication(s.summary.join("\n"), 6000)}`).join("\n\n");
+    // Not each request: a crawl leaves thousands, and the files have them all.
+    const files = saved.map((s) => `${s.state}: ${s.entries} exchanges with ${s.addresses} addresses (${s.statuses.map(([status, count]) => `${count} with ${status}`).join(", ")})\n  HAR: ${s.har}\n  Context: ${s.context}`);
+    return [...(saved.length > 1 ? [`Saved ${saved.reduce((sum, s) => sum + s.entries, 0)} exchanges in ${saved.length} files.`] : []), ...files].join("\n");
   });
 
   tool(

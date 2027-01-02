@@ -26,7 +26,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 
 | Lead | How |
 | --- | --- |
-| `request`, `GET` | `send_request` with the lead's id. Fill the gaps with values from recorded answers. |
+| `request`, `GET` | `send_request` with the lead's id. Fill the gaps with values from recorded answers. A path that still has `{}` or `{id}` in it is not sent. |
 | `request`, a write | Prefer the browser, which sends what the application expects. Otherwise use `send_request` with ordinary values on data that belongs to the test account. |
 | `request` that sends a file | `send_request` with the header `Content-Type: multipart/form-data; boundary=x1` and a body that you write out, holding a small harmless text file. The constructor sets the line ends that such a body needs. |
 | `page` | `browser_navigate`, as a State that received it. One with an unknown beginning is a route of some page that the server makes. Look for the page, and do not guess. |

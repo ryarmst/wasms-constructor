@@ -20,6 +20,15 @@ describe("a save", () => {
     expect(r.save()).toEqual([]);
   });
 
+  it("counts the addresses and the answers of each file", () => {
+    const r = new Recorder(mkdtempSync(join(tmpdir(), "recorder-")));
+    for (const [id, status] of [["1", 200], ["2", 404], ["3", 200]] as const) {
+      r.begin({ id, state: "Alice", by: "page", how: "page", started: Number(id), method: "GET", url: `http://app.test/${id === "3" ? "1?again" : id}`, requestHeaders: [] });
+      r.end(id, { status, statusText: "", headers: [], body: Buffer.alloc(0), ended: 1 });
+    }
+    expect(r.save()).toMatchObject([{ state: "Alice", entries: 3, addresses: 2, statuses: [[200, 2], [404, 1]] }]);
+  });
+
   it("loses nothing when a file cannot be written", () => {
     const folder = mkdtempSync(join(tmpdir(), "recorder-"));
     const r = new Recorder(folder);
