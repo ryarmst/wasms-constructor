@@ -19,6 +19,7 @@ import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
 import { bare, outsideOf, Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
+import type { Heard } from "./relay.js";
 import { decode, type Decision } from "./rules.js";
 import { isScript, locationOf, Recorder, typeOf } from "./recorder.js";
 import { readHtml } from "./responses.js";
@@ -54,6 +55,18 @@ export interface DirectRequest {
   lead?: string;
   /** False sends a write without the token that protects the application against forged requests. */
   csrf?: boolean;
+}
+
+export interface DirectMessages {
+  state: string;
+  url: string;
+  messages: string[];
+  /** The Origin header. Without it, that of the first target. */
+  origin?: string;
+  /** The subprotocol to offer. */
+  protocol?: string;
+  /** How long to listen after the last message. */
+  seconds: number;
 }
 
 export type Sent = { status: number; headers: Record<string, string>; body: Buffer; note?: string } | { refused: string };
@@ -581,6 +594,22 @@ export class Constructor {
       if ("status" in result && result.status === 401 && isRead && !named && used !== `${session.tokens.get(url.origin)} ${await cookies()}`) return (await once()).result;
       if (lead && isRead && !facts.declared && "status" in result && (result.status === 401 || result.status === 403)) return { ...result, note: await this.compareWithMadeUp(runtime, lead, url, result.status, headers) };
       return "status" in result && notes.length ? { ...result, note: notes.join("\n") } : result;
+    });
+  }
+
+  /** Opens a WebSocket as a State, sends messages one after another, and returns what passed. */
+  async sendMessage({ state, messages, origin, protocol, seconds, ...request }: DirectMessages): Promise<Heard> {
+    const runtime = this.runtime(state);
+    const url = new URL(request.url, this.origin);
+    url.protocol = url.protocol.replace(/^http/, "ws");
+    url.hash = "";
+    if (!/^wss?:$/.test(url.protocol)) throw new Error("only ws and wss addresses can be connected to");
+    if (!this.policy.isTarget(url)) return { refused: `${url.origin} is not a target. Messages go to targets only.`, lines: [] };
+    return runtime.session.use("send_message", async () => {
+      const browser = await this.browserOf(runtime);
+      const cookies = await browser.context.cookies(url.href.replace(/^ws/, "http"));
+      const headers = { origin: origin ?? this.origin, "user-agent": await browser.userAgent(), ...(cookies.length ? { cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; ") } : {}) };
+      return runtime.proxy.talk(url, { headers, messages, listen: seconds * 1000, ...(protocol ? { protocol } : {}) });
     });
   }
 

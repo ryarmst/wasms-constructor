@@ -669,6 +669,7 @@ Client-side facts go to the `client` block that a WASMS `document` Interface alr
 | `wait` | Returns when a person request is answered, or after 45 seconds |
 | `browser_*` | Navigate, go back, snapshot, click, type, fill a form, select, press a key, wait. Nine small tools on stable Playwright, each with a `state` argument. |
 | `send_request` | Sends one request as a State: method, URL, headers and body, or the output of `render_request` from `wasms mcp`, with its session values filled in |
+| `send_message` | Opens a WebSocket as a State, sends messages one after another, returns what passed, and closes it. It connects through the relay, so the scope, the rules, the limits and the recording are those of a page's messages. It stops at the first message that is refused. |
 | `crawl` | Visits links as a State within a page limit, without a model |
 | `analyze` | Extracts leads from the collected scripts and responses. Files are for the command below only, so the agent cannot name one. |
 | `leads` | Lists, adds and settles leads |
@@ -799,6 +800,12 @@ The count of plain requests comes from a text search, so it leaves out what only
 5. **May the agent guess unlinked routes from a wordlist?** The December black-box runs missed ledgerline's exports because nothing links to them. *Recommended: yes, as an option of `crawl` that is off by default and has its own limit.*
 
 ## Changes
+
+### 2027-01-02
+
+| Change | Reason |
+| --- | --- |
+| `send_message` | In the example shop, a customer can follow another's order over a WebSocket. No agent could find it, because a page sends only the order it was allowed to read. |
 
 ### 2027-01-01
 

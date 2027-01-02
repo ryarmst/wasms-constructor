@@ -44,7 +44,7 @@ afterAll(async () => {
 it("lists the tools of C1", async () => {
   const names = (await agent.listTools()).tools.map((t) => t.name);
   expect(names.filter((n) => n.startsWith("browser_"))).toHaveLength(9);
-  expect(names).toEqual(expect.arrayContaining(["status", "sign_in", "ask_person", "wait", "send_request", "save_capture", "check_rules"]));
+  expect(names).toEqual(expect.arrayContaining(["status", "sign_in", "ask_person", "wait", "send_request", "send_message", "save_capture", "check_rules"]));
 });
 
 it("answers only local clients with the right token", async () => {

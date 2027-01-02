@@ -18,7 +18,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 4. **Analyze.** Call `analyze`. On a large application it takes longer than one call. Work on something else or use `wait`, and call it again once `status` says that it has ended. That call returns what it found. It reads scripts and answers, fetches scripts that were named but not loaded, and adds leads. Read the places it could not work out: often one unknown base address explains many of them.
 5. **Explore.** Use the browser for what a crawler cannot do: forms, checkouts, dialogs, settings. Watch the requests that each step reports. Perform each flow of several steps to its end: create something and then use it, submit and approve, invite and accept, share and open the link. Where two users take part, send each step as the State that takes it, in the order the application needs, with the value that the earlier step returned. Finish the flow before you call `save_capture`. One save writes a file for every State under the same number, so the whole sequence can be read from them. A flow that stops halfway shows no dependency between its steps.
 6. **Settle leads.** Call `leads`. Try each open one as below.
-7. **Compare States.** Send one ordinary request for each Interaction as every State that has not tried it, with values that were already recorded.
+7. **Compare States.** Send one ordinary request for each Interaction as every State that has not tried it, with values that were already recorded. Do the same for the messages of a WebSocket with `send_message`: a page sends only its own values, so a check that is missing there shows only when a State asks for an object of another. If the address holds a one-time ticket, get one as that State first, with the request that the page uses.
 8. **Repeat** from step 3 until two rounds add nothing, or a limit is reached.
 9. **Report** what is open or blocked, what was never reached, and which writes were sent.
 
@@ -29,6 +29,7 @@ How to build a WASMS model of a running application with two MCP servers: `wasms
 | `request`, `GET` | `send_request` with the lead's id. Fill the gaps with values from recorded answers. A path that still has `{}` or `{id}` in it is not sent. |
 | `request`, a write | Prefer the browser, which sends what the application expects. Otherwise use `send_request` with ordinary values on data that belongs to the test account. |
 | `request` that sends a file | `send_request` with the header `Content-Type: multipart/form-data; boundary=x1` and a body that you write out, holding a small harmless text file. The constructor sets the line ends that such a body needs. |
+| `request` to a `ws` address | Open the page that connects to it. Otherwise use `send_message`. |
 | `page` | `browser_navigate`, as a State that received it. One with an unknown beginning is a route of some page that the server makes. Look for the page, and do not guess. |
 | `path` | Only a string from a script. Try it once with `GET`, or skip it. |
 | `fields` | Find the form or option that sends them. |

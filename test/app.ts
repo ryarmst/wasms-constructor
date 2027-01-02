@@ -1,4 +1,4 @@
-import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server } from "node:http";
 import { mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -97,12 +97,18 @@ export async function testServer(more: Record<string, [status: number, type: str
       return json(200, { ok: true });
     });
   });
-  const sockets = new WebSocketServer({ server, handleProtocols: (offered) => [...offered][0] ?? false });
+  const sockets = new WebSocketServer({
+    server,
+    handleProtocols: (offered) => [...offered][0] ?? false,
+    // Like an application that takes only signed-in users, and closes a connection that says goodbye.
+    verifyClient: ({ req }: { req: IncomingMessage }, done: (ok: boolean, status?: number) => void) => done(!req.url!.startsWith("/private") || sessions.has(/sid=([\w-]+)/.exec(req.headers.cookie ?? "")?.[1] ?? ""), 401),
+  });
   sockets.on("connection", (socket, request) => {
     hits.push({ method: "WS", url: request.url ?? "", headers: request.headers, body: "" });
     socket.send("welcome");
     socket.on("message", (data) => {
       messages.push(data.toString());
+      if (data.toString() === '{"type":"goodbye"}') return socket.close(4401, "signed out");
       socket.send(`echo ${data}`);
     });
   });

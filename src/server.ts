@@ -237,6 +237,29 @@ export function createServer(c: Constructor): McpServer {
     },
   );
 
+  tool(
+    "send_message",
+    "Opens a WebSocket to a target as a State, with that State's cookies, sends messages one after another, and returns what passed in order: > was sent, < was received. Then it closes the connection. Use it to send a message with another value than a page would, such as an order of another user. An address with a one-time ticket needs a new ticket each time.",
+    z.object({
+      state,
+      url: z.string().describe("A ws or wss address, or a path on the first target."),
+      messages: z.array(z.string()).max(10).default([]).describe("Text messages. The next is sent once something came back, or after 2 seconds. Without any, it only connects and listens."),
+      protocol: z.string().optional().describe("The subprotocol to offer, such as graphql-transport-ws."),
+      origin: z.string().optional().describe("The Origin header. That of the first target by default."),
+      seconds: z.number().min(0.1).max(30).default(3).describe("How long to listen after the last message."),
+    }),
+    async ({ origin, protocol, ...args }) => {
+      const { lines, refused, failed, closed, protocol: chosen } = await c.sendMessage({ ...args, ...(origin ? { origin } : {}), ...(protocol ? { protocol } : {}) });
+      const connected = chosen !== undefined;
+      if (!connected) return refused ? `Refused: ${fromApplication(refused, 1000)}` : `Not connected: ${failed}.`;
+      return [
+        `Connected${chosen ? `, protocol ${chosen}` : ""}.`,
+        ...(refused ? [`Refused, and nothing was sent after it: ${fromApplication(refused, 1000)}`] : []),
+        fromApplication([...lines.map((l) => `${l.from === "client" ? ">" : "<"} ${l.text}`), ...(closed ? [`closed by the application: ${closed}`] : [])].join("\n") || "Nothing was received."),
+      ].join("\n");
+    },
+  );
+
   // A prompt is for a person to choose. Most harnesses do not show it to the model.
   tool("guide", "The whole method for mapping an application with these tools. Read it before anything else.", z.object({}), async () => guide(), readOnly);
 
