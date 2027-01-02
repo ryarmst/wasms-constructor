@@ -67,8 +67,8 @@ interface Frontier {
   opened: Map<string, number>;
   /** By the first name in the path, how many pages led out of the scope, less those that did not. */
   left: Map<string, number>;
-  /** A page whose scripts the limits held back until the call ended. The next call opens it again, with what the cache has by then. */
-  slow?: string | undefined;
+  /** Pages whose scripts the limits held back until the call ended, and how often. A later call opens them again, with what the cache has by then. */
+  slow: Map<string, number>;
 }
 
 /** A page whose scripts wait for the limits, when the time of a call is over. Without a status, not even its document has arrived. */
@@ -116,6 +116,8 @@ const SIGN_IN = 20 * 60_000;
 const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is not set)";
 /** Below the time after which MCP clients give up. */
 const ANSWER_WITHIN = 40_000;
+/** How often a page is opened again. One whose scripts have other addresses each time would bring new files for ever. */
+const REOPENED = 10;
 const PER_PATTERN = 3;
 /** Of one path, whatever its parameters. Sorting and filtering a list gives no end of addresses. */
 const PER_PATH = 8;
@@ -621,7 +623,7 @@ export class Constructor {
   async crawl(state: string, maxPages: number, start?: string): Promise<Crawled> {
     const runtime = this.runtime(state);
     const { session } = runtime;
-    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map(), left: new Map() });
+    const frontier: Frontier = (runtime.frontier ??= { queue: [], seen: new Set(), held: new Set(), opened: new Map(), left: new Map(), slow: new Map() });
     const notOpened: Crawled["notOpened"] = [];
     const add = (address: string, onlyInScripts = false) => {
       const url = withoutAnchor(new URL(address, this.origin));
@@ -669,11 +671,12 @@ export class Constructor {
         }
         for (const l of this.leads.all) if (l.kind === "page" && l.status === "open" && !l.baseUnknown && (!l.states.length || l.states.includes(session.name))) add(l.example ?? l.url, l.from.every((f) => f.how === "script"));
         while (pages.length < maxPages && !this.policy.paused && Date.now() - since < within - 8000) {
-          const again: string | undefined = named ? undefined : frontier.slow;
+          const again: string | undefined = named ? undefined : frontier.slow.keys().next().value;
           const url: string | undefined = named ?? again ?? nextOf(frontier);
           named = undefined;
-          if (again) frontier.slow = undefined;
           if (!url) break;
+          const times = frontier.slow.get(url) ?? 0;
+          frontier.slow.delete(url);
           try {
             const { files } = session;
             const before = files.count;
@@ -681,8 +684,8 @@ export class Constructor {
             const response = await this.load(page, runtime, url, 8000, end).catch((err: Error) => err);
             if (response instanceof StillLoading) {
               // Opened again only while that brings new files. Otherwise its links are read as far as it got.
-              if (files.count > before || (!again && response.status === undefined)) {
-                frontier.slow = url;
+              if (times < REOPENED && (files.count > before || (!times && response.status === undefined))) {
+                frontier.slow.set(url, times + 1);
                 notOpened.push({ url, why: `${response.message}. The next call goes on with it` });
                 break;
               }
@@ -718,7 +721,7 @@ export class Constructor {
       }
       const requests = [...new Set(this.recorder.recent.filter((r) => r.state === session.name && r.at >= since && !r.isPage).map((r) => r.line))];
       const waiting = waitingOf(frontier);
-      const slow = frontier.slow ? 1 : 0;
+      const slow = frontier.slow.size;
       return { pages, waiting: waiting.length + slow, fresh: waiting.filter((w) => !frontier.opened.has(w.path) && !frontier.opened.has(w.end) && !isLeaving(frontier, w.url)).length + slow, notOpened, requests };
     });
   }

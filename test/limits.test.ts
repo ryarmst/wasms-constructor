@@ -320,7 +320,7 @@ describe("a page with more scripts than a second has room for", () => {
     const server = createServer((q, r) => {
       hits.push(q.url!);
       if (q.url!.endsWith(".js")) return void r.writeHead(200, { "content-type": "text/javascript" }).end(`window.n = (window.n || 0) + 1; if (n === ${count}) { const a = document.createElement("a"); a.href = "/late"; a.textContent = "late"; document.body.append(a); }`);
-      const scripts = q.url === "/" ? Array.from({ length: count }, (_, i) => `<script ${attribute} src="/${i}.js"></script>`) : [];
+      const scripts = q.url === "/" || q.url === "/other" ? Array.from({ length: count }, (_, i) => `<script ${attribute} src="${q.url === "/" ? "" : q.url}/${i}.js"></script>`) : [];
       r.writeHead(200, { "content-type": "text/html" }).end(`<head><title>Slow</title>${scripts.join("")}</head><body><a href="/first">first</a></body>`);
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -353,6 +353,21 @@ describe("a page with more scripts than a second has room for", () => {
       const second = await c.crawl("A", 1);
       expect(second.pages).toMatchObject([{ url: `${site.origin}/`, status: 200 }]);
       expect([second.waiting, site.scripts()]).toEqual([2, 12]);
+    } finally {
+      await c.stop();
+      site.close();
+    }
+  });
+
+  it("is not forgotten when another page that is named meanwhile loads as slowly", async () => {
+    const site = await pageWith(30, "defer");
+    const c = await started(site.config, {}, { crawlFor: 9000 });
+    const loading = (path: string) => ({ pages: [], notOpened: [{ url: `${site.origin}${path}`, why: expect.stringContaining("still loading") }] });
+    try {
+      expect(await c.crawl("A", 10)).toMatchObject({ ...loading("/"), waiting: 1 });
+      expect(await c.crawl("A", 10, "/other")).toMatchObject({ ...loading("/other"), waiting: 2, fresh: 2 });
+      // Named again, it is the same page and not one more.
+      expect(await c.crawl("A", 10, "/")).toMatchObject({ ...loading("/"), waiting: 2 });
     } finally {
       await c.stop();
       site.close();
