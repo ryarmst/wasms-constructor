@@ -162,6 +162,9 @@ describe("limits", () => {
       expect(hits("/later.js")).toHaveLength(1);
       expect([hits("/sw.js"), hits("/precached.js")].map((h) => h.length)).toEqual([0, 0]);
       expect(requests.join()).not.toContain("later.js");
+      // The request to the application is in the answers of tools, with its status. The file is not.
+      await until(() => c.recorder.recent.some((r) => r.line === "GET /api/later 200"));
+      expect(c.recorder.recent.map((r) => r.line).join()).not.toContain("later.js");
     } finally {
       await c.stop();
     }
