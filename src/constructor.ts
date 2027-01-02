@@ -116,6 +116,8 @@ const SIGN_IN = 20 * 60_000;
 const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is not set)";
 /** Below the time after which MCP clients give up. */
 const ANSWER_WITHIN = 40_000;
+/** What a lead has in its path where a value belongs: `{}`, `{id}`, `{user_id}`. */
+const GAP = /\{[\w.-]*\}/;
 /** How often a page is opened again. One whose scripts have other addresses each time would bring new files for ever. */
 const REOPENED = 10;
 const PER_PATTERN = 3;
@@ -527,6 +529,9 @@ export class Constructor {
     const { session, proxy } = runtime;
     const url = new URL(request.url, this.origin);
     if (!this.policy.isTarget(url)) return { refused: `${url.origin} is not a target. Direct requests go to targets only.` };
+    // A lead writes what it does not know as {} or {id}. Sent like that, it asks for something that cannot exist and proves nothing.
+    const gap = GAP.exec(request.url.replace(/^https?:\/\/[^/]*/i, "").split(/[?#]/)[0]!)?.[0];
+    if (gap) return { refused: `the path still has the gap ${gap}. Put a real value in its place, such as an id from an answer of the application, and send it again. Write braces that belong to the path as %7B and %7D.` };
     const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([name]) => !NOT_YOURS.test(name)));
     const named = Object.keys(headers).some((h) => h.toLowerCase() === "authorization");
     const lead = request.lead ? this.leads.get(request.lead) : undefined;

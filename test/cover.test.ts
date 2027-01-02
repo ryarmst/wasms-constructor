@@ -170,6 +170,18 @@ describe("the tools", () => {
     expect(new Leads(c.folder).all).toHaveLength(c.leads.all.length);
   });
 
+  it("does not send a request whose path still has the gap of a lead, and names the gap", async () => {
+    const role = c.leads.all.find((l) => l.url.endsWith("/role"))!;
+    const before = app.hits.length;
+    expect(role.url).toContain("/{}/");
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: role.url, lead: role.id })).toMatch(/^Refused:[\s\S]*the path still has the gap \{\}\. Put a real value in its place/);
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: "/rest/guess/{id}/items/{}" })).toMatch(/^Refused:[\s\S]*the gap \{id\}/);
+    expect(app.hits).toHaveLength(before);
+    // Braces in a query are a value, and those that are written out belong to the path.
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: "/rest/products?filter={}" })).toMatch(/^Status: /);
+    expect(await call("send_request", { state: "Anonymous", method: "GET", url: "/rest/guess/%7Bid%7D" })).toMatch(/^Status: /);
+  });
+
   it("offers the guide", async () => {
     const { messages } = await agent.getPrompt({ name: "guide" });
     expect(JSON.stringify(messages)).toContain("Settling a lead");
