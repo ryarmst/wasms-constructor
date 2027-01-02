@@ -6,7 +6,7 @@ import { generateCACertificate } from "mockttp";
 import type { Browser, Locator, Page, Response } from "playwright";
 import type { Approval } from "./approvals.js";
 import { analyze, factsOf, type Analysis, type KnownScript } from "./analysis.js";
-import { goTo, hasDisplay, launch, StateBrowser, type StorageState, type StoredValue } from "./browser.js";
+import { goTo, hasDisplay, isBlank, launch, StateBrowser, timersPending, unwatchTimers, watchTimers, type StorageState, type StoredValue } from "./browser.js";
 import { classify, effectiveMethod, namesOf, SIGN_OUT } from "./classify.js";
 import { chosenIn } from "./dispatch.js";
 import { ConfigError, duration, type Config } from "./config.js";
@@ -17,7 +17,7 @@ import { isThere } from "./upstream.js";
 import { Leads, pageTemplate, routeOf, shortest, withoutAnchor, type Lead } from "./leads.js";
 import { Loans, type Lender } from "./loans.js";
 import { PersonRequests, type PersonRequest } from "./person.js";
-import { bare, outsideOf, Policy } from "./policy.js";
+import { ACTS, bare, outsideOf, Policy } from "./policy.js";
 import { CALL_HEADER, StateProxy } from "./proxy.js";
 import { decode, type Decision } from "./rules.js";
 import { isScript, locationOf, Recorder, typeOf } from "./recorder.js";
@@ -116,6 +116,8 @@ const SIGN_IN = 20 * 60_000;
 const NO_DISPLAY = "a window needs a display, and there is none here (DISPLAY is not set)";
 /** Below the time after which MCP clients give up. */
 const ANSWER_WITHIN = 40_000;
+/** The tools that open a page, which may still be empty when its document has arrived. */
+const OPENS_PAGE = /^browser_(navigate|back)$/;
 /** How often a page is opened again. One whose scripts have other addresses each time would bring new files for ever. */
 const REOPENED = 10;
 const PER_PATTERN = 3;
@@ -425,20 +427,27 @@ export class Constructor {
       const browser = await this.browserOf(runtime);
       const page = await browser.page();
       const since = Date.now();
+      const acts = ACTS.test(tool);
+      const opens = OPENS_PAGE.test(tool);
+      if (acts) await watchTimers(page);
       const note = await step(page);
-      await this.settle(session.name);
+      // A click may ask the application a moment later, and an application may draw its page after it has loaded.
+      await this.settle(session.name, undefined, acts ? () => timersPending(page) : opens ? () => isBlank(page) : undefined);
+      if (acts) await unwatchTimers(page);
+      const blank = opens && (await isBlank(page)) ? ["The page shows nothing yet. Use browser_wait, then browser_snapshot."] : [];
       this.sawPage(page.url(), session.name);
       const requests = this.recorder.recent.filter((r) => r.state === session.name && r.at >= since).map((r) => r.line);
       const refused = this.policy.refusals.filter((r) => r.state === session.name && r.at >= since).map((r) => `${r.method} ${r.url}: ${r.rule}`);
-      return { page: await browser.page(), notes: [...(typeof note === "string" ? [note] : []), ...browser.takeMessages()], requests, refused };
+      return { page: await browser.page(), notes: [...(typeof note === "string" ? [note] : []), ...blank, ...browser.takeMessages()], requests, refused };
     });
   }
 
   /**
    * Until no request has been open for 300 ms, or 3 seconds, since an event stream never ends. A request held for a person is waited for.
    * So is one that waits for a limit, up to `latest`: otherwise a slow run never sees what a page asks for after it was opened.
+   * `busy` says that the page itself has not come to rest. It is asked until it says no once, so a page at rest costs one question.
    */
-  private async settle(state: string, latest = Date.now() + 15_000) {
+  private async settle(state: string, latest = Date.now() + 15_000, busy?: () => Promise<boolean>) {
     // Not by `runtime`, which refuses during a pause. A State is handed back then too.
     const { proxy } = this.states.get(state.toLowerCase())!;
     let quiet = Date.now();
@@ -447,7 +456,8 @@ export class Constructor {
     for (; Date.now() < (held() ? end + 9000 : end) && Date.now() - quiet < 300; await new Promise((r) => setTimeout(r, 50))) {
       const { code, requests } = proxy.heldBack;
       if (code + requests) end = Math.max(end, Math.min(Date.now() + 3000, latest));
-      if (this.recorder.unsaved(state).open || code + requests || held()) quiet = Date.now();
+      if (busy && !(await busy())) busy = undefined;
+      if (this.recorder.unsaved(state).open || code + requests || held() || busy) quiet = Date.now();
     }
   }
 

@@ -49,6 +49,54 @@ interface StackTrace {
   parent?: StackTrace;
 }
 
+const TIMERS = "__wasmsTimers";
+type Watch = { due: Map<number, number>; stop: () => void };
+
+/**
+ * Notes the timers of at most a second that a page sets while it handles a click, a key or an input.
+ * Many pages ask the application only after such a delay, and that request belongs to the step.
+ * A timer that the page sets at any other time is not noted, so a page that ticks does not hold a step up.
+ */
+export const watchTimers = (page: Page) =>
+  page
+    .evaluate((key) => {
+      const w = window as unknown as Record<string, Watch | undefined>;
+      if (w[key]) return;
+      const { setTimeout: set, clearTimeout: clear } = window;
+      const due = new Map<number, number>();
+      let on = true;
+      const watched = ((...args: Parameters<typeof set>) => {
+        const id = set.apply(window, args) as unknown as number;
+        const ms = Number(args[1] ?? 0);
+        if (on && ms > 0 && ms <= 1000 && /^(click|dblclick|mouse|pointer|key|input|change|submit|touch)/.test(window.event?.type ?? "")) due.set(id, performance.now() + ms);
+        return id;
+      }) as typeof set;
+      const cleared = ((id?: number) => {
+        if (id !== undefined) due.delete(id);
+        clear.call(window, id);
+      }) as typeof clear;
+      const stop = () => {
+        on = false;
+        // Not when the page has put something of its own around them meanwhile.
+        if (window.setTimeout === watched) window.setTimeout = set;
+        if (window.clearTimeout === cleared) window.clearTimeout = clear;
+        delete w[key];
+      };
+      window.setTimeout = watched;
+      window.clearTimeout = cleared;
+      w[key] = { due, stop };
+    }, TIMERS)
+    .catch(() => {});
+
+/** Whether one of those timers has still to run, or has only just run. False for a page that came since. */
+export const timersPending = (page: Page) => page.evaluate((key) => [...((window as unknown as Record<string, Watch | undefined>)[key]?.due.values() ?? [])].some((at) => at > performance.now() - 50), TIMERS).catch(() => false);
+
+export const unwatchTimers = (page: Page) => page.evaluate((key) => (window as unknown as Record<string, Watch | undefined>)[key]?.stop(), TIMERS).catch(() => {});
+
+/** Whether a page shows nothing yet: a document without text, fields or pictures. Many applications draw themselves after they have loaded. */
+export const isBlank = (page: Page) =>
+  page.evaluate(() => document.contentType === "text/html" && !document.body?.innerText.trim() && !document.body?.querySelector("img, svg, canvas, video, iframe, object, embed, input, button, select, textarea")).catch(() => false);
+
 /**
  * Opens an address. For an error without a body Chrome shows a page of its own, a moment after the navigation has failed.
  * Playwright's headless shell does not. A navigation that starts before that is lost, and so is each one after it. So this

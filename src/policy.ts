@@ -34,7 +34,7 @@ export const outsideOf = (v: ScopeVerdict) => `${v.layer === "model" ? "excluded
 /** What a State does while a page sends something that nobody asked for: nothing, or opening a page. */
 const OPENS = new Set(["page", "browser_navigate", "crawl"]);
 /** What the agent does to a page. Whatever is sent meanwhile counts. */
-const ACTS = /^browser_(click|type|fill_form|select|press_key)$/;
+export const ACTS = /^browser_(click|type|fill_form|select|press_key)$/;
 
 export interface Routine {
   key: string;

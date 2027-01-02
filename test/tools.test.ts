@@ -14,6 +14,14 @@ const STATES = `states:
   - { name: Service, signIn: static, secret: key }`;
 const SECRETS = { alice: { username: "alice", password: "alice pässword&1" }, carol: { username: "carol", password: "carol-pw-9" }, wrong: { username: "alice", password: "not-it-at-all" }, key: { value: "Bearer service-key" } };
 
+/** Pages that do something a moment after a step, as applications that run in the browser do. */
+const LATE = {
+  "/late-click": `<button onclick="setTimeout(() => fetch('/api/products?page=2'), 400)">Later</button><input aria-label="Search" oninput="clearTimeout(window.t); window.t = setTimeout(() => fetch('/api/products?page=3'), 400)">`,
+  "/late-page": `<script>setTimeout(() => { document.body.innerHTML = '<h1>Drawn late</h1>' }, 500)</script>`,
+  "/ticking": `<button onclick="this.textContent = 'Pressed'">Press</button><script>(function tick() { setTimeout(tick, 100) })()</script>`,
+  "/empty": "",
+};
+
 let app: TestServer;
 let c: Constructor;
 let http: Awaited<ReturnType<typeof listen>>;
@@ -28,7 +36,7 @@ const ref = (snapshot: string, what: RegExp) => new RegExp(`${what.source}[^\\n]
 const log = () => readFileSync(`${c.folder}/log.jsonl`, "utf8");
 
 beforeAll(async () => {
-  app = await testServer();
+  app = await testServer(Object.fromEntries(Object.entries(LATE).map(([path, body]) => [path, [200, "text/html", `<!doctype html><html><head><title>Late</title></head><body>${body}</body></html>`]])));
   c = await started(config(app, "", STATES), SECRETS);
   http = await listen(c, 0);
   agent = new Client({ name: "test", version: "1" });
@@ -149,6 +157,30 @@ it("reuses a token only from the browser, and only at its origin", async () => {
   const { headers } = app.hits.filter((h) => h.url === "/api/echo").at(-1)!;
   expect(headers.cookie).not.toContain("stolen");
   expect(Object.keys(headers).filter((h) => h.includes("wasms") || h.startsWith("proxy"))).toEqual([]);
+});
+
+it("waits for what a click or a typed text asks for a moment later", async () => {
+  const opened = await call("browser_navigate", { state: "Anonymous", url: "/late-click" });
+  const clicked = await call("browser_click", { state: "Anonymous", ref: ref(opened, /button "Later"/) });
+  expect(clicked).toContain("GET /api/products?page=2 200");
+  const typed = await call("browser_type", { state: "Anonymous", ref: ref(opened, /textbox "Search"/), text: "tea" });
+  expect(typed).toContain("GET /api/products?page=3 200");
+});
+
+it("waits for a page that draws itself after it has loaded, and says when one stays empty", async () => {
+  expect(await call("browser_navigate", { state: "Anonymous", url: "/late-page" })).toContain('heading "Drawn late"');
+  const began = Date.now();
+  const empty = await call("browser_navigate", { state: "Anonymous", url: "/empty" });
+  expect(empty).toContain("The page shows nothing yet. Use browser_wait, then browser_snapshot.");
+  expect(Date.now() - began).toBeLessThan(6000);
+});
+
+it("does not wait when a step causes nothing, also on a page that ticks", async () => {
+  const opened = await call("browser_navigate", { state: "Anonymous", url: "/ticking" });
+  expect(opened).not.toContain("shows nothing yet");
+  const began = Date.now();
+  expect(await call("browser_click", { state: "Anonymous", ref: ref(opened, /button "Press"/) })).toContain('button "Pressed"');
+  expect(Date.now() - began).toBeLessThan(1500);
 });
 
 it("explains rules without sending, and shows refusals in status", async () => {
