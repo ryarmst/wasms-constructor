@@ -46,7 +46,7 @@ A blocked lead belongs in the model all the same: an Interaction with `origin: i
 
 - Interactions that were requested, with their Observations for each State.
 - Confirmed leads, and leads with a method and a path, as `inferred`.
-- For the page, the `client` block of its `document` Interface, from `client.json` in the run folder: routes, storage, message listeners, sinks and bundles.
-- How writes are protected against forged requests, in `companionTokens` and `csrf` of the Auth Scheme. `csrf` in `client.json` has the token, where it comes from, how it is sent back, the `SameSite` of the cookies, and what writes without a token got. Send one harmless write as a signed-in State with `csrf: false` to find out what the application does. If it accepts the write, that is a finding.
+- For the page, the `client` block of its `document` Interface, as the answer of `analyze` has it: routes, storage, message listeners, sinks and bundles.
+- How writes are protected against forged requests, in `companionTokens` and `csrf` of the Auth Scheme. The answer of `analyze` has the token, where it comes from, how it is sent back, the `SameSite` of the cookies, and what writes without a token got. Send one harmless write as a signed-in State with `csrf: false` to find out what the application does. If it accepts the write, that is a finding.
 - Flows of several requests, as Workflows. When a sequence is a Workflow and what to record of it is in "Record Workflows" of `docs/agent-mapping.md` in the WASMS repository. `check` of the `wasms` server with `rule: "WASMS-A019"` lists the sequences that the captures show.
 - Not: single strings, hosts out of scope, or keys found in scripts. Report keys to the person and do not use them.

@@ -384,6 +384,34 @@ describe("a page with more scripts than a second has room for", () => {
     }
   }, 60_000);
 
+  it("is waited for by a sign-in whose form the scripts take over after the document is ready", async () => {
+    const posted: string[] = [];
+    const server = createServer((q, r) => {
+      if (q.method === "POST") return void q.on("data", (d) => posted.push(String(d))).on("end", () => (posted.at(-1) === '{"username":"alice","password":"pw"}' ? r.writeHead(200, { "set-cookie": "sid=1; Path=/" }).end("{}") : r.writeHead(401).end("{}")));
+      // As an application that the server draws and that loads its parts afterwards: the part empties the fields and handles the form.
+      if (q.url === "/late.js")
+        return void setTimeout(
+          () =>
+            r.writeHead(200, { "content-type": "text/javascript" }).end(
+              `const [u, p] = document.querySelectorAll("input"); u.value = p.value = ""; document.forms[0].addEventListener("submit", (e) => { e.preventDefault(); fetch("/api/signin", { method: "POST", body: JSON.stringify({ username: u.value, password: p.value }) }).then((a) => a.ok && (location.href = "/home")); });`,
+            ),
+          1500,
+        );
+      const form = q.url === "/login" ? `<form method="post" action="/login"><input name="username"><input name="password" type="password"><button>Sign in</button></form><script>import("/late.js")</script>` : "";
+      r.writeHead(200, { "content-type": "text/html" }).end(`<head><title>Drawn twice</title></head><body>${form}</body>`);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const c = await started(parseConfig(`name: test\nscope: { targets: [{ origin: "${origin}" }] }\n${RULES}\nstates: [{ name: A, signIn: form, secret: a, loginUrl: /login }]`), { a: { username: "alice", password: "pw" } });
+    try {
+      expect(await c.signIn("A")).toMatchObject({ ok: true });
+      expect(posted).toEqual(['{"username":"alice","password":"pw"}']);
+    } finally {
+      await c.stop();
+      server.close();
+    }
+  }, 60_000);
+
   it("is opened again by the next crawl when one call is too short, without asking for its scripts twice", async () => {
     const site = await pageWith(12, "defer");
     const c = await started(site.config, {}, { crawlFor: 12_000 });
