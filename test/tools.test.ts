@@ -94,7 +94,7 @@ it("explores a page and records who asked for what, from where", async () => {
 
 it("signs in with a form, although a rule holds back passwords", async () => {
   expect(await call("send_request", { state: "Alice", method: "GET", url: "/api/me" })).toMatch(/^Status: 401/);
-  expect(await call("sign_in", { state: "Alice" })).toBe("Alice is signed in.");
+  expect(await call("sign_in", { state: "Alice" })).toMatch(/^Alice is signed in\. That is assumed, since the login form is gone\./);
   expect(await call("send_request", { state: "Alice", method: "GET", url: "/api/me" })).toMatch(/^Status: 200[\s\S]*alice/);
   // The rule holds again once the sign-in is over.
   expect(await call("send_request", { state: "Alice", method: "POST", url: "/api/profile", body: '{"password":"alice pässword&1"}' })).toMatch(/^Refused:[\s\S]*no identity changes/);

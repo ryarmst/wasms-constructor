@@ -318,6 +318,24 @@ describe("signing in", () => {
     }
   }, 40_000);
 
+  it.each([
+    ["an error page", "", 500, false],
+    ["an error page that checkUrl does not vouch for", ", checkUrl: /api/me", 500, false],
+    ["a landing page with an error status that checkUrl vouches for", ", checkUrl: /ok", 404, true],
+  ])("goes by the status of %s, which has no login form", async (_, check, status, ok) => {
+    const shop = await testServer({
+      "/broken": html('<form method="post" action="/oops"><input name="username"><input name="password" type="password"><button>Sign in</button></form>'),
+      "/oops": [status, "text/html", "<p>Something went wrong.</p>"],
+    });
+    const c = await started(config(shop, "", `states: [{ name: Alice, signIn: form, secret: alice, loginUrl: /broken, loginRequests: "^/oops$"${check} }]`), secrets);
+    try {
+      expect(await c.signIn("Alice")).toMatchObject({ done: true, ok, detail: ok ? "" : expect.stringContaining(`has the status ${status}`) });
+    } finally {
+      await c.stop();
+      await shop.close();
+    }
+  }, 40_000);
+
   it("takes no notice when the page after the login is refused something at its own address", async () => {
     const shop = await testServer({ "/": html("<script>fetch('/', { method: 'DELETE' })</script>") });
     const c = await started(config(shop, "", form("/login")), secrets);

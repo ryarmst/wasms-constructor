@@ -549,6 +549,8 @@ Until M8 exists, a person can save selected items from Burp and hand the file to
 
 During a sign-in, the rules are relaxed only for the requests of the sign-in itself on target hosts, so the password rule does not block the login.
 
+A form sign-in counts as done when the login form, and the code field if there is one, are gone. An error page has neither, so a page that the server sends in answer with a status of 400 or more is a failure, unless `checkUrl` answers with 2xx. `checkUrl` is not asked otherwise, because a request beside a page that works can use up a session that changes with every answer. An error page with status 200 still passes, so the agent is told that success is assumed.
+
 *Person* sign-in needs a browser the person can see. On a machine with a display that is an ordinary window, which is what is built. It works like this:
 
 1. The agent or the person asks for the sign-in. If `checkUrl` says that the session is still good, the agent gets it without a question.

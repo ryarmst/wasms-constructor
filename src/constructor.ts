@@ -1012,6 +1012,7 @@ export class Constructor {
       slowed: () => runtime.proxy.heldBack.code + runtime.proxy.heldBack.requests > 0,
       loading: () => this.recorder.unsaved(session.name).open + runtime.proxy.heldBack.code + runtime.proxy.heldBack.requests > 0,
       refused: (url) => this.policy.refusals.some((r) => r.state === session.name && r.at >= session.signInSince && r.url === url),
+      confirm: async () => (await this.checkSession(runtime)).valid === true,
       code: async (page, attempt) => {
         const given = await ask("code", new URL(page.url()).host, attempt === 1 ? `Type the code sent by ${config.code!.via}.` : "The code was not accepted. Type it again.", duration(config.code!.validFor));
         return given.ok ? given.value.trim() : undefined;
