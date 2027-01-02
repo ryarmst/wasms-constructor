@@ -344,20 +344,14 @@ scope:
   unlistedAssets: allow    # "ask" or "refuse" for anything but a test system
 
 rules:
-  - name: no identity changes
-    match: { writes: true, bodyField: [role, roles, isAdmin, permission, permissions, password, passwd, newPassword] }
-    then: ask
-  - name: no identity changes
-    match: { writes: true, path: "(?<!cont)role|permission|privilege|passw(or)?d" }
-    then: ask
-  - name: no identity changes
-    match: { writes: true, operation: "(?<!cont)role|permission|privilege|passw(or)?d" }
-    then: ask
   - name: accounts stay open
     match: { writes: true, path: "/(users?|accounts?|members?|customers?|profiles?|me)(/[^/]+)?/([^/]*[-_])?(deactivate|disable|suspend|close)([-_/]|$)|/(?=[^/]*(deactivate|disable|suspend|close))[^/]*(user|account|member|customer|profile)" }
     then: ask
   - name: accounts stay open
     match: { writes: true, operation: "^(?=.*(deactivate|disable|suspend|close)).*(user|account|member|customer|profile)" }
+    then: ask
+  - name: no identity changes
+    match: { identityChange: true }
     then: ask
   - name: cannot be read
     match: { kind: opaque }
@@ -403,8 +397,31 @@ states:
 - A request is **opaque** when the rules cannot tell what it does: a body that does not parse or exceeds the size limit, a persisted GraphQL query sent only as a hash, or a binary message. It has its own kind so that `other writes: allow` does not let it through.
 - `signOut` matches requests that look like a sign-out, in whatever form: `/logout`, `DELETE /api/session`, `POST /oauth/revoke`, `/connect/endsession`, `action=logout`, or a GraphQL or JSON-RPC operation such as `signOut` or `deleteSession`. A rule for the path `/logout` alone let `DELETE /api/session` through. It goes by names, so a sign-out with a name of its own still needs a `path` or `operation`.
 - `bodyField` matches a member name at any depth in JSON, form, GraphQL variables, inline arguments and input objects. It also matches a harmless member of the same name, such as `role` in the messages of a chat. Approving it once with `--always` allows that path from then on.
-- A field is not enough to recognise a change of identity. `POST /users/5/role` and the mutation `changePassword(old, new)` name it only in their path or operation, so *no identity changes* looks there too. *accounts stay open* does the same for `deactivateUser`, which names no deletion. Both go by common names. An application with names of its own needs rules of its own.
+- `identityChange` matches a write that looks like a change of an account, of how somebody signs in, or of what they may do. See [Changes of identity](#changes-of-identity). *accounts stay open* stands before it, and looks at paths and operations for `deactivateUser` and the like, which name no deletion. It goes by common names. An application with names of its own needs rules of its own.
 - The model's `safety` value can make a request stricter and never more permissive, since the agent writes the model.
+
+#### Changes of identity
+
+A write is a change of identity when a field, its path or its operation says so. The names are in `src/identity.ts` and nowhere else. A read never is one, and neither is what `reads` in the engagement calls a read.
+
+| By | Names | Examples |
+| --- | --- | --- |
+| Field: a credential | `password`, `passwd`, `pwd`, `newPassword`, `oldPassword`, `currentPassword`, `confirmPassword`, `passwordConfirm`, `passwordConfirmation`, `password1`, `password2`, `plainPassword`, `userPassword`, `passwordHash`, `hashedPassword`, `email`, `emailAddress`, `newEmail`, `userEmail` | `{"newPassword": "..."}` |
+| Field: a privilege | `role`, `roles`, `roleId`, `roleIds`, `roleName`, `userRole`, `userRoles`, `accessLevel`, `admin`, `isAdmin`, `administrator`, `isAdministrator`, `superuser`, `isSuperuser`, `superAdmin`, `isSuperAdmin`, `isStaff`, `permission`, `permissions`, `privilege`, `privileges`, `authorities`, and every flag that begins with `can` and a new word | `{"admin": true}`, `canManage`, `can_invite` |
+| Field: a membership | `group`, `groups`, `userGroup`, `userGroups`, `memberOf`, `membership`, `memberships` | `{"groups": ["staff"]}` |
+| Field: a second factor | `mfaSecret`, `totpSecret`, `otpSecret`, `twoFactorSecret`, `mfaEnabled`, `totpEnabled`, `twoFactorEnabled`, `recoveryCodes`, `backupCodes` | |
+| Path or operation | the words `role`, `password`, `permission`, `privilege`, `mfa`, `2fa`, `totp`, `two-factor`, `api-token`, `api-key` and `personal-access-token` | `POST /users/5/role`, `changePassword`, `/users/api-tokens` |
+| Path | anything below `/admin/users`, and `/users`, `/users/{id}`, `/members` or `/members/{id}` at its end | `POST /api/admin/users`, `PUT /api/users/7` |
+| Operation | one that makes or changes a user, a member or an account | `createUser`, `user.update` |
+
+- **Whole names.** A field counts by its whole name, whatever its case and with `_`, `-` or a space in it: `is_admin`, `isAdmin` and `Is-Admin` are one name. `rolePlay`, `emailTemplate` and `cancel` are other names and do not count. `user[role]` and `user.role` count by each of their parts. In a path a word counts where a name begins, so `/recipes/casserole` does not.
+- **Every body that can be read.** JSON, forms, multipart field names, XML, GraphQL arguments and variables, and the query string of a write. JSON is searched 40 levels deep. What is deeper is opaque, and *cannot be read* holds it.
+- **A password or an address is always one.** A change of either can take an account over, also one's own. `PATCH /me` with `{"email": ...}` is held like `PUT /users/7`.
+- **One's own account otherwise is not.** `/me`, `/profile`, `/users/me`, `/users/self` and `/users/current` say whose account it is, so a write there counts only by its fields, and a new display name passes. `/users/7` does not say whose it is, and a `PUT` usually sends the whole account with its privileges, so every write there counts.
+- **A sign-in is not one.** It gives no account a new password. While a State signs in, what carries its credentials is excused from the rules as before. At any other time, a `POST` to where a State signs in (the path of a `loginUrl`, or what `loginRequests` names) is no change of identity if a password, and an address where the name would be, are the only such fields in it. With `newPassword` or `role` beside them it is one. A password sent anywhere else is held, since nothing says that it is only checked.
+- **Too many prompts.** `email` and `group` are also fields of ordinary records, such as a contact. Approving such a request with *Always allow* adds a rule for its path before this one. Leaving the field list to a rule of one's own works too: `bodyField`, `path` and `operation` still match as before.
+
+`check_rules` names what made a request one. In the trial with Mealie the old list of fields let `PUT /api/users/{id}` through, which carries `admin` and `canManage`, and `POST /api/admin/users` without a body looked like any other write.
 
 **Protections** are switches that belong to the operator: `approvals`, `signOut` and `readOnlyCrawl`. Most runs are against isolated test systems, where a delete costs nothing and a person who has to approve it costs time. Without `approvals`, an `ask` counts as `allow`, and the log keeps the rule. The scope, `refuse` rules and limits are no protections in this sense and cannot be switched. The agent cannot change them either.
 
