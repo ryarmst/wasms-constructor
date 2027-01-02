@@ -22,7 +22,12 @@ export interface SignInContext {
   typed: (values: string[]) => void;
   /** Asks a person for the code that was just sent. Undefined when none comes. */
   code: (page: Page, attempt: number) => Promise<string | undefined>;
+  /** Whether requests of this State wait for a limit now. The time that they do is not the page's. */
+  slowed?: () => boolean;
 }
+
+/** The longest that a sign-in waits for files which the limits hold back. */
+const SLOWED_FOR = 120_000;
 
 async function visible(page: Page, selectors: string[]): Promise<Locator | undefined> {
   for (const s of selectors) {
@@ -32,8 +37,11 @@ async function visible(page: Page, selectors: string[]): Promise<Locator | undef
   return undefined;
 }
 
-async function until<T>(page: Page, within: number, look: () => Promise<T | undefined | false>): Promise<T | undefined> {
-  for (const end = Date.now() + within; Date.now() < end; await new Promise((r) => setTimeout(r, 150))) {
+async function until<T>(page: Page, within: number, look: () => Promise<T | undefined | false>, slowed?: () => boolean): Promise<T | undefined> {
+  const latest = Date.now() + SLOWED_FOR;
+  // While the limits hold back the files of the page, it has `within` again: several States that sign in at once share a limit.
+  for (let end = Date.now() + within; Date.now() < end; await new Promise((r) => setTimeout(r, 150))) {
+    if (slowed?.()) end = Math.max(end, Math.min(Date.now() + within, latest));
     if (page.isClosed()) throw new Error("the page was closed during the sign-in");
     // The page may be between two documents.
     const found = await look().catch(() => undefined);
@@ -61,25 +69,26 @@ async function remember(page: Page) {
 }
 
 /** Fills in a login form. Throws with the reason when it did not work. */
-export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused }: SignInContext): Promise<void> {
+export async function signInWithForm({ state, browser, loginUrl, secret, typed, code, refused, slowed }: SignInContext): Promise<void> {
   const config: StateConfig = state.config;
   const { username, password } = secret;
   if (!username || !password) throw new Error(`the secret ${config.secret} needs a username and a password`);
   const page = await browser.page();
   state.signInValues = [username, password];
   typed([username, password]);
-  await goTo(page, loginUrl, { waitUntil: "domcontentloaded" });
+  // Not until the document is ready: scripts that a limit holds back keep it from that, and the form is waited for below.
+  await goTo(page, loginUrl, { waitUntil: "commit" });
 
   const passwordField = () => visible(page, config.fields.password ? [config.fields.password] : PASSWORD);
   const codeField = () => visible(page, config.fields.code ? [config.fields.code] : CODE);
-  const nameField = await until(page, 10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME));
+  const nameField = await until(page, 10_000, () => visible(page, config.fields.username ? [config.fields.username] : USERNAME), slowed);
   if (!nameField) throw new Error(`no user name field on ${loginUrl}; set fields.username`);
   await nameField.fill(username);
   let second = await passwordField();
   if (!second) {
     // Some applications ask for the name first and for the password on the next page.
     await submit(nameField, page, config.fields.submit);
-    second = await until(page, 10_000, passwordField);
+    second = await until(page, 10_000, passwordField, slowed);
     if (!second) throw new Error("no password field appeared; set fields.password");
   }
   await second.fill(password);

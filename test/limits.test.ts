@@ -342,6 +342,27 @@ describe("a page with more scripts than a second has room for", () => {
     }
   });
 
+  it("is waited for by a sign-in, whose form the last script draws", async () => {
+    const posted: string[] = [];
+    const server = createServer((q, r) => {
+      if (q.method === "POST") return void q.on("data", (d) => posted.push(String(d))).on("end", () => r.writeHead(303, { location: "/home", "set-cookie": "sid=1; Path=/" }).end());
+      if (q.url!.endsWith(".js")) return void r.writeHead(200, { "content-type": "text/javascript" }).end(`window.n = (window.n || 0) + 1; if (n === 13) document.body.innerHTML = '<form method="post" action="/login"><input name="username"><input name="password" type="password"><button>Sign in</button></form>';`);
+      const scripts = q.url === "/login" ? Array.from({ length: 13 }, (_, i) => `<script defer src="/${i}.js"></script>`) : [];
+      r.writeHead(200, { "content-type": "text/html" }).end(`<head><title>Slow</title>${scripts.join("")}</head><body>${q.url}</body>`);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    // Thirteen scripts at one a second take longer than the ten seconds that a form has to appear.
+    const c = await started(parseConfig(`name: test\nscope: { targets: [{ origin: "${origin}" }] }\n${RULES}\nstates: [{ name: A, signIn: form, secret: a, loginUrl: /login }]\n${LIMITS}`), { a: { username: "alice", password: "pw" } });
+    try {
+      expect(await c.signIn("A")).toMatchObject({ ok: true });
+      expect(posted).toEqual(["username=alice&password=pw"]);
+    } finally {
+      await c.stop();
+      server.close();
+    }
+  }, 60_000);
+
   it("is opened again by the next crawl when one call is too short, without asking for its scripts twice", async () => {
     const site = await pageWith(12, "defer");
     const c = await started(site.config, {}, { crawlFor: 12_000 });
